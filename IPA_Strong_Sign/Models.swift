@@ -89,7 +89,7 @@ struct CatalogApp: Identifiable, Hashable {
         let ver = str("version").isEmpty ? "1.0" : str("version")
         let dev = str("developerName")
         let rawDesc = str("localizedDescription", "description", "subtitle")
-        let desc = rawDesc.isEmpty ? "تطبيق متوفر ضمن مكتبة IPA Strong." : rawDesc
+        let desc = rawDesc.isEmpty ? "تطبيق متوفر ضمن مكتبة StrongStore." : rawDesc
         let sz = (a["size"] as? NSNumber) ?? (v["size"] as? NSNumber)
         self.index = index
         self.name = name

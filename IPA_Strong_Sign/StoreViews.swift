@@ -206,7 +206,7 @@ struct BrandCard: View {
                 Image("Owner").resizable().scaledToFill().frame(width: 36, height: 36).clipShape(Circle())
                     .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("IPA STRONG").font(.system(size: 12, weight: .bold)).tracking(2).foregroundStyle(.white.opacity(0.7))
+                    Text("STRONGSTORE").font(.system(size: 12, weight: .bold)).tracking(2).foregroundStyle(.white.opacity(0.7))
                     Text(Owner.handle).font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
                 }
             }
@@ -397,7 +397,7 @@ struct AppDetailView: View {
     private var shots: [URL] { app.screenshots.isEmpty ? (store?.screenshots ?? []) : app.screenshots }
     private var originalDev: String? {
         let d = app.developer.trimmingCharacters(in: .whitespaces)
-        if !d.isEmpty, d != Owner.store { return d }
+        if !d.isEmpty, d != Owner.store, d != "IPA Strong" { return d }
         return store?.seller
     }
 

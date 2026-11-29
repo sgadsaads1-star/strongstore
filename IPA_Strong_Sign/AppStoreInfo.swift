@@ -129,7 +129,7 @@ extension URL: Identifiable { public var id: String { absoluteString } }
 
 /// هوية المتجر/الموزّع (تظهر بصفحة كل تطبيق وبالإعدادات)
 enum Owner {
-    static let store = "IPA Strong"
+    static let store = "StrongStore"
     static let handle = "@yk5y5"
     static let telegram = URL(string: "https://t.me/yk5y5")!
     static let channel = URL(string: "https://t.me/ipastrong")!

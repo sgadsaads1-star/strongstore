@@ -1,4 +1,4 @@
-name: Build IPA Strong Sign
+name: Build StrongStore
 
 on:
   workflow_dispatch:
@@ -42,22 +42,22 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/*.app Payload/
-          zip -qr IPA_Strong.ipa Payload
+          zip -qr StrongStore.ipa Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: IPA-Strong
-          path: IPA_Strong.ipa
+          name: StrongStore
+          path: StrongStore.ipa
 
       # كل بناء ينشر IPA كـ Release برابط ثابت (طلب المالك)
       - name: Publish IPA as release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" IPA_Strong.ipa \
+          gh release create "build-${{ github.run_number }}" StrongStore.ipa \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "IPA Strong ${{ github.run_number }}" \
+            --title "StrongStore ${{ github.run_number }}" \
             --notes "نسخة غير موقّعة. وقّعها بـ ESign أو KSign أو أي أداة توقيع بشهادتك، أو ثبّتها عبر TrollStore." \
             --latest

@@ -44,9 +44,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ipastrong.sign
-        PRODUCT_NAME: IPA Strong
+        PRODUCT_NAME: StrongStore
         GENERATE_INFOPLIST_FILE: 'YES'
-        INFOPLIST_KEY_CFBundleDisplayName: IPA Strong
+        INFOPLIST_KEY_CFBundleDisplayName: StrongStore
         INFOPLIST_KEY_UILaunchScreen_Generation: 'YES'
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: 'YES'

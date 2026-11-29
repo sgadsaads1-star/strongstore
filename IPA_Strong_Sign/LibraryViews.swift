@@ -379,7 +379,7 @@ struct SettingsView: View {
                         Image("Owner").resizable().scaledToFill().frame(width: 64, height: 64).clipShape(Circle())
                             .overlay(Circle().stroke(Theme.accent, lineWidth: 2))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("IPA STRONG").font(Theme.display(20))
+                            Text("StrongStore").font(Theme.display(20))
                             Text("المتجر والتوقيع · \(Owner.handle)").font(.system(size: 13)).foregroundStyle(Theme.ink3)
                             Text("\(model.catalog.count) تطبيق · الإصدار \(appVersion)").font(.system(size: 12)).foregroundStyle(Theme.ink3)
                         }
@@ -392,7 +392,7 @@ struct SettingsView: View {
                     HStack(spacing: 12) {
                         Image("Brand").resizable().scaledToFill().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("IPA Strong").font(.system(size: 15, weight: .semibold))
+                            Text("StrongStore").font(.system(size: 15, weight: .semibold))
                             Text("المصادر الرسمية · \(1 + Secrets.builtInSources.count) مصدر · \(model.catalog.count) تطبيق").font(.system(size: 12)).foregroundStyle(Theme.ink3)
                         }
                         Spacer()
@@ -449,7 +449,7 @@ struct SettingsView: View {
                 Section("حول") {
                     Link(destination: Owner.channel) { Label("قناة المتجر على تيليجرام", systemImage: "paperplane.fill") }
                     Link(destination: Owner.telegram) { Label("المطوّر \(Owner.handle)", systemImage: "person.crop.circle") }
-                    Link(destination: URL(string: "https://ipastrong.pages.dev")!) { Label("موقع IPA Strong", systemImage: "globe") }
+                    Link(destination: URL(string: "https://ipastrong.pages.dev")!) { Label("موقع StrongStore", systemImage: "globe") }
                     Link(destination: URL(string: "https://ipastrong.pages.dev/terms/")!) { Label("الشروط والأحكام", systemImage: "doc.text") }
                 }
             }
