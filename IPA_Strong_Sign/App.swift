@@ -54,6 +54,7 @@ struct IPAStrongApp: App {
 struct RootView: View {
     @EnvironmentObject var model: AppModel
     @State private var tab = UserDefaults.standard.integer(forKey: "startTab") // يُستخدم لالتقاط صور الشاشات
+    @State private var showIntro = true
 
     var body: some View {
         TabView(selection: $tab) {
@@ -62,6 +63,13 @@ struct RootView: View {
             BrowseView(games: false).tabItem { Label("التطبيقات", systemImage: "square.stack.3d.up") }.tag(2)
             LibraryView().tabItem { Label("المكتبة", systemImage: "signature") }.tag(3)
             SearchView().tabItem { Label("البحث", systemImage: "magnifyingglass") }.tag(4)
+        }
+        .overlay {
+            if showIntro {
+                IntroSplash { withAnimation(.easeOut(duration: 0.2)) { showIntro = false } }
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
         }
         .sheet(isPresented: Binding(get: { !model.pendingCertFiles.isEmpty }, set: { if !$0 { model.pendingCertFiles = [] } })) {
             AddCertificateSheet(initial: model.pendingCertFiles).environmentObject(model)
