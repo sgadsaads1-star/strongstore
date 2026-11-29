@@ -179,7 +179,14 @@ struct ListCard: View {
 struct BrandCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("IPA STRONG").font(.system(size: 12, weight: .bold)).tracking(2).foregroundStyle(.white.opacity(0.6))
+            HStack(spacing: 10) {
+                Image("Owner").resizable().scaledToFill().frame(width: 36, height: 36).clipShape(Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("IPA STRONG").font(.system(size: 12, weight: .bold)).tracking(2).foregroundStyle(.white.opacity(0.7))
+                    Text(Owner.handle).font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
+                }
+            }
             Text("جاهز تشترك؟").font(Theme.display(28, .heavy)).foregroundStyle(.white)
             Text("شهادة سنوية بضمان لحد 10 أشهر، والمكتبة كلها بين إيدك.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
             Link(destination: URL(string: "https://t.me/ipastrong")!) {
@@ -356,6 +363,14 @@ struct AppDetailView: View {
     @EnvironmentObject var model: AppModel
     let app: CatalogApp
     @State private var expanded = false
+    @State private var store: StoreInfo?
+
+    private var shots: [URL] { app.screenshots.isEmpty ? (store?.screenshots ?? []) : app.screenshots }
+    private var originalDev: String? {
+        let d = app.developer.trimmingCharacters(in: .whitespaces)
+        if !d.isEmpty, d != Owner.store { return d }
+        return store?.seller
+    }
 
     var body: some View {
         ScrollView {
@@ -365,7 +380,7 @@ struct AppDetailView: View {
                     AppIcon(url: app.iconURL, size: 118).shadow(color: .black.opacity(0.15), radius: 14, y: 8)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(app.name).font(Theme.display(22)).foregroundStyle(Theme.ink).lineLimit(3)
-                        Text(app.developer.isEmpty ? "IPA Strong" : app.developer).font(.system(size: 14)).foregroundStyle(Theme.accent)
+                        OwnerBadge(size: 20)
                         Spacer(minLength: 10)
                         HStack {
                             GetButton(app: app, big: true)
@@ -385,6 +400,8 @@ struct AppDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         stat("الإصدار", app.version, "v")
+                        if let r = store?.rating, r > 0 { stat("التقييم", String(format: "%.1f ★", r), nil) }
+                        if let age = store?.age { stat("العمر", age, nil) }
                         stat("الحجم", Format.size(app.size), nil)
                         stat("القسم", app.category.title, nil, symbol: app.category.symbol)
                         stat("التحديث", Format.ago(app.date), nil)
@@ -395,6 +412,9 @@ struct AppDetailView: View {
                 .padding(.vertical, 4)
                 .overlay(alignment: .top) { Divider().padding(.horizontal, 20) }
                 .overlay(alignment: .bottom) { Divider().padding(.horizontal, 20) }
+
+                // صور المعاينة (من السورس أو App Store)
+                PreviewShots(shots: shots)
 
                 // الملخص
                 if !app.parsed.summary.isEmpty {
@@ -443,7 +463,8 @@ struct AppDetailView: View {
                 // معلومات
                 VStack(alignment: .leading, spacing: 0) {
                     Text("معلومات").font(Theme.display(22)).padding(.bottom, 8)
-                    info("المطوّر", app.developer.isEmpty ? "IPA Strong" : app.developer)
+                    info("المتجر", "\(Owner.store) · \(Owner.handle)")
+                    if let d = originalDev { info("المطوّر الأصلي", d) }
                     info("الحجم", Format.size(app.size))
                     info("القسم", app.category.title)
                     info("الإصدار", app.version)
@@ -459,6 +480,7 @@ struct AppDetailView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { AppIcon(url: app.iconURL, size: 30) }
         }
+        .task(id: app.id) { if app.screenshots.isEmpty || store == nil { store = await StoreLookup.shared.info(bundleID: app.bundleID) } }
     }
 
     private func stat(_ title: String, _ value: String, _ prefix: String?, symbol: String? = nil) -> some View {

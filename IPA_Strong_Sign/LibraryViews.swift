@@ -380,13 +380,16 @@ struct SettingsView: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
-                        Image("Brand").resizable().scaledToFill().frame(width: 60, height: 60).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
+                        Image("Owner").resizable().scaledToFill().frame(width: 64, height: 64).clipShape(Circle())
+                            .overlay(Circle().stroke(Theme.accent, lineWidth: 2))
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("IPA STRONG").font(Theme.display(20))
-                            Text("\(model.catalog.count) تطبيق بالسورس · الإصدار \(appVersion)").font(.system(size: 13)).foregroundStyle(Theme.ink3)
+                            Text("المتجر والتوقيع · \(Owner.handle)").font(.system(size: 13)).foregroundStyle(Theme.ink3)
+                            Text("\(model.catalog.count) تطبيق · الإصدار \(appVersion)").font(.system(size: 12)).foregroundStyle(Theme.ink3)
                         }
                     }
                     .padding(.vertical, 6)
+                    Link(destination: Owner.telegram) { Label("تواصل ويا المطوّر \(Owner.handle)", systemImage: "paperplane.fill") }
                 }
 
                 Section {
@@ -394,7 +397,7 @@ struct SettingsView: View {
                         Image("Brand").resizable().scaledToFill().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
                             Text("IPA Strong").font(.system(size: 15, weight: .semibold))
-                            Text("المصدر الرسمي · \(model.catalog.count) تطبيق").font(.system(size: 12)).foregroundStyle(Theme.ink3)
+                            Text("المصادر الرسمية · \(1 + Secrets.builtInSources.count) مصدر · \(model.catalog.count) تطبيق").font(.system(size: 12)).foregroundStyle(Theme.ink3)
                         }
                         Spacer()
                         Image(systemName: "lock.fill").foregroundStyle(Theme.ink3).font(.system(size: 12))
@@ -448,7 +451,8 @@ struct SettingsView: View {
                 }
 
                 Section("حول") {
-                    Link(destination: URL(string: "https://t.me/ipastrong")!) { Label("قناة المتجر على تيليگرام", systemImage: "paperplane.fill") }
+                    Link(destination: Owner.channel) { Label("قناة المتجر على تيليگرام", systemImage: "paperplane.fill") }
+                    Link(destination: Owner.telegram) { Label("المطوّر \(Owner.handle)", systemImage: "person.crop.circle") }
                     Link(destination: URL(string: "https://ipastrong.pages.dev")!) { Label("موقع IPA Strong", systemImage: "globe") }
                     Link(destination: URL(string: "https://ipastrong.pages.dev/terms/")!) { Label("الشروط والأحكام", systemImage: "doc.text") }
                 }

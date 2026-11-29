@@ -66,6 +66,8 @@ struct CatalogApp: Identifiable, Hashable {
     let category: AppCategory
     let parsed: ParsedDescription
     let searchKey: String
+    /// صور من السورس نفسه (screenshotURLs) إذا موجودة
+    let screenshots: [URL]
 
     var subtitle: String { parsed.features.first ?? (parsed.summary.isEmpty ? category.title : parsed.summary) }
 
@@ -103,6 +105,12 @@ struct CatalogApp: Identifiable, Hashable {
         self.parsed = FeatureParser.parse(desc)
         self.id = "\(index)-\(bundle)-\(ver)"
         self.searchKey = SearchNormalizer.normalize(name + " " + dev + " " + bundle)
+        let rawShots = (a["screenshotURLs"] as? [Any]) ?? (a["screenshots"] as? [Any]) ?? (v["screenshotURLs"] as? [Any]) ?? []
+        self.screenshots = rawShots.compactMap { item -> URL? in
+            if let s = item as? String { return URL.httpURL(s) }
+            if let d = item as? [String: Any], let s = d["imageURL"] as? String { return URL.httpURL(s) }
+            return nil
+        }
     }
 }
 

@@ -52,14 +52,14 @@ final class AppModel: ObservableObject {
 
     /// سيرفر التوقيع (مخفي عن الواجهة)
     var server: String { UserDefaults.standard.string(forKey: "serverOverride") ?? Secrets.signServer }
-    var allSources: [String] { [Secrets.officialSource] + sources }
+    var allSources: [String] { [Secrets.officialSource] + Secrets.builtInSources + sources }
 
     init() {
         docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let d = UserDefaults.standard
-        let official = Secrets.officialSource
-        // نقل السورسات من النسخة القديمة بدون السورس الرسمي
-        let old = (d.stringArray(forKey: "userSources") ?? d.stringArray(forKey: "sources") ?? []).filter { $0 != official }
+        let builtIn = Set([Secrets.officialSource] + Secrets.builtInSources)
+        // نقل السورسات من النسخة القديمة بدون السورسات المدمجة
+        let old = (d.stringArray(forKey: "userSources") ?? d.stringArray(forKey: "sources") ?? []).filter { !builtIn.contains($0) }
         sources = old
         d.removeObject(forKey: "sources"); d.removeObject(forKey: "server")
         defaultCertID = d.string(forKey: "defaultCert").flatMap(UUID.init(uuidString:))
@@ -108,14 +108,19 @@ final class AppModel: ObservableObject {
             return out.sorted { $0.0 < $1.0 }
         }
         let built: ([CatalogApp], [NewsItem], Shelves, Int) = await Task.detached(priority: .userInitiated) {
-            var all: [CatalogApp] = []; var news: [NewsItem] = []; var parsed = 0
+            var all: [CatalogApp] = []; var news: [NewsItem] = []; var parsed = 0; var seen = Set<String>()
             for (_, data) in results {
                 guard let obj = try? JSONSerialization.jsonObject(with: data) else { continue }
                 let dict = obj as? [String: Any]
                 let apps = (obj as? [[String: Any]]) ?? (dict?["apps"] as? [[String: Any]]) ?? []
                 let n = (dict?["news"] as? [[String: Any]]) ?? []
                 let offset = all.count, nOffset = news.count
-                all += apps.enumerated().compactMap { CatalogApp(json: $0.element, index: offset + $0.offset) }
+                // نفس التطبيق ممكن يجي من أكثر من سورس → نخلي أول نسخة بس
+                for (k, a) in apps.enumerated() {
+                    guard let app = CatalogApp(json: a, index: offset + k) else { continue }
+                    let key = app.downloadURL?.absoluteString ?? "\(app.bundleID)|\(app.version)|\(app.name)"
+                    if seen.insert(key).inserted { all.append(app) }
+                }
                 news += n.enumerated().compactMap { NewsItem(json: $0.element, index: nOffset + $0.offset) }
                 parsed += 1
             }
