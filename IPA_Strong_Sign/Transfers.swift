@@ -6,7 +6,7 @@ import UserNotifications
 /// عملية تنزيل أو توقيع ظاهرة بالواجهة
 struct Job: Identifiable, Equatable {
     enum Kind: String, Codable { case download, sign }
-    enum Stage: Equatable { case waiting, downloading, uploading, signing, done, failed(String) }
+    enum Stage: Equatable { case waiting, downloading, preparing, uploading, signing, done, failed(String) }
     let id: String
     var kind: Kind
     var title: String
@@ -19,13 +19,14 @@ struct Job: Identifiable, Equatable {
         switch stage {
         case .waiting: return "بالانتظار…"
         case .downloading: return "جارٍ التنزيل \(Int(progress * 100))٪"
+        case .preparing: return "جارٍ تجهيز التطبيق على الجهاز…"
         case .uploading: return "جارٍ الرفع للسيرفر \(Int(progress * 100))٪"
         case .signing: return "جارٍ التوقيع…"
         case .done: return installURL == nil ? "صار بالمكتبة" : "تم التوقيع — جاهز للتثبيت"
         case .failed(let m): return m
         }
     }
-    var isRunning: Bool { [.waiting, .downloading, .uploading, .signing].contains(stage) }
+    var isRunning: Bool { [.waiting, .downloading, .preparing, .uploading, .signing].contains(stage) }
 }
 
 /// معلومات المهمة تنحفظ داخل taskDescription حتى ترجع حتى لو النظام سكّر التطبيق

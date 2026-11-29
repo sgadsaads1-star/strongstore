@@ -203,7 +203,7 @@ struct JobBanner: View {
                 Text(job.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 Text(job.label).font(.system(size: 12)).foregroundStyle(isFailed ? Theme.danger : Theme.ink3).lineLimit(2)
                 if job.isRunning {
-                    if job.stage == .signing || job.stage == .waiting { ProgressView().progressViewStyle(.linear).tint(Theme.accent) }
+                    if job.stage == .signing || job.stage == .waiting || job.stage == .preparing { ProgressView().progressViewStyle(.linear).tint(Theme.accent) }
                     else { ProgressView(value: job.progress).tint(Theme.accent) }
                 }
             }

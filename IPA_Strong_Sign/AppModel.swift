@@ -207,6 +207,7 @@ final class AppModel: ObservableObject {
         transfers.download(url, key: key, title: title, icon: icon)
     }
     private func finishDownload(key: String, file: URL) {
+        if let prep = pendingPrep.removeValue(forKey: key) { continuePrep(prep, file: file); return }
         let title = transfers.job(key)?.title ?? "التطبيق"
         // قراءة IPA ممكن تاخذ وقت لملفات كبيرة → خارج الـ main thread
         Task.detached(priority: .utility) {
@@ -291,15 +292,18 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: التوقيع
+    /// نسخة وحدة من عملية التوقيع (الأصل أو نسخة مستنسخة)
+    struct Variant { let key: String; let title: String; let options: SignOptions }
+    /// تنزيلات تنتظر تعديل على الجهاز قبل التوقيع (سيرفر قديم)
+    private struct Prep { let variants: [Variant]; let cert: Certificate; let icon: URL?; let bundleID: String; let version: String; let install: Bool }
+    private var pendingPrep: [String: Prep] = [:]
+
     /// يوقّع (ويستنسخ إذا clones > 0). كل نسخة مهمة منفصلة.
     func sign(key: String, title: String, icon: URL?, source: SignSource, bundleID: String, version: String,
               cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, localID: UUID? = nil, install: Bool? = nil) {
         guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("Bundle ID ناقص لهذا التطبيق"); return }
-        if options.needsServerV2, serverVersion > 0, serverVersion < 2 {
-            flash("سيرفر التوقيع يحتاج تحديث حتى يدعم أدوات التعديل"); return
-        }
-        let (p12, prof) = certFiles(cert)
-        let password = Keychain.get(cert.id.uuidString)
+        let doInstall = install ?? autoInstall
+        var variants: [Variant] = []
         for n in 0...max(0, clones) {
             var o = options
             if n > 0 {
@@ -307,21 +311,82 @@ final class AppModel: ObservableObject {
                 o.bundleID = base + ".clone\(n)"
                 o.name = (o.name.isEmpty ? title : o.name) + " \(n + 1)"
             }
-            let jobKey = n == 0 ? key : key + "#\(n)"
-            guard !transfers.isRunning(jobKey) else { continue }
-            let req = SignRequest(source: source, bundleID: bundleID, version: version, title: title, p12: p12, profile: prof, password: password, options: o)
-            let shown = o.name.isEmpty ? title : o.name
-            transfers.upsert(Job(id: jobKey, kind: .sign, title: shown, iconURL: icon, stage: .waiting))
-            afterSign[jobKey] = (o.deleteAfter && n == clones ? localID : nil, install ?? autoInstall)
-            Task.detached(priority: .userInitiated) { [server] in
-                do {
-                    let boundary = "IPAStrong-\(UUID().uuidString)"
-                    let body = try Signer.buildBody(req, boundary: boundary)
-                    let request = try Signer.request(server: server, path: "sign", boundary: boundary)
-                    await MainActor.run { self.transfers.upload(request, body: body, key: jobKey, title: shown, icon: icon) }
-                } catch {
-                    await MainActor.run { self.transfers.update(jobKey) { $0.stage = .failed(error.localizedDescription) } }
+            if n != clones { o.deleteAfter = false }
+            variants.append(Variant(key: n == 0 ? key : key + "#\(n)", title: o.name.isEmpty ? title : o.name, options: o))
+        }
+        variants.removeAll { transfers.isRunning($0.key) }
+        guard !variants.isEmpty else { return }
+
+        // السيرفر الجديد يسوي التعديلات بنفسه. القديم: نعدّل على الجهاز.
+        let onDevice = options.needsServerV2 && serverVersion < 2
+        if onDevice && !IPAPatcher.canPatch(options) {
+            flash("حقن dylib/deb وتغيير الأيقونة تحتاج تحديث سيرفر التوقيع"); return
+        }
+        for v in variants { afterSign[v.key] = (v.options.deleteAfter ? localID : nil, doInstall) }
+
+        guard onDevice else {
+            for v in variants { upload(v, source: source, bundleID: bundleID, version: version, title: title, icon: icon, cert: cert) }
+            return
+        }
+        switch source {
+        case .local(let file):
+            for v in variants { patchAndUpload(v, file: file, deleteFile: false, bundleID: bundleID, version: version, icon: icon, cert: cert) }
+        case .remote(let url):
+            // ننزّل الملف مرة وحدة، وبعدين نعدّله لكل نسخة
+            pendingPrep[variants[0].key] = Prep(variants: variants, cert: cert, icon: icon, bundleID: bundleID, version: version, install: doInstall)
+            for v in variants.dropFirst() { transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .waiting)) }
+            transfers.download(url, key: variants[0].key, title: variants[0].title, icon: icon)
+        }
+    }
+
+    /// يرفع للسيرفر (السيرفر يسوي التعديلات إذا كان جديد)
+    private func upload(_ v: Variant, source: SignSource, bundleID: String, version: String, title: String, icon: URL?, cert: Certificate, deleteSource: URL? = nil) {
+        let (p12, prof) = certFiles(cert)
+        let req = SignRequest(source: source, bundleID: bundleID, version: version, title: title, p12: p12, profile: prof,
+                              password: Keychain.get(cert.id.uuidString), options: v.options)
+        transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .uploading))
+        Task.detached(priority: .userInitiated) { [server] in
+            do {
+                let boundary = "IPAStrong-\(UUID().uuidString)"
+                let body = try Signer.buildBody(req, boundary: boundary)
+                if let deleteSource { try? FileManager.default.removeItem(at: deleteSource) }
+                let request = try Signer.request(server: server, path: "sign", boundary: boundary)
+                await MainActor.run { self.transfers.upload(request, body: body, key: v.key, title: v.title, icon: icon) }
+            } catch {
+                await MainActor.run { self.transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) } }
+            }
+        }
+    }
+
+    /// يعدّل IPA على الجهاز ثم يرفعه بالقيم الجديدة (المانيفست يستخدم المعرّف الجديد)
+    private func patchAndUpload(_ v: Variant, file: URL, deleteFile: Bool, bundleID: String, version: String, icon: URL?, cert: Certificate, completion: (() -> Void)? = nil) {
+        transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .preparing))
+        let o = v.options
+        Task.detached(priority: .userInitiated) {
+            do {
+                let patched = try IPAPatcher.patch(file, options: o, originalBundle: bundleID)
+                if deleteFile { try? FileManager.default.removeItem(at: file) }
+                await MainActor.run {
+                    // التعديلات انطبقت، فالسيرفر القديم يوقّع بس
+                    var keep = SignOptions(); keep.deleteAfter = o.deleteAfter
+                    let plain = Variant(key: v.key, title: v.title, options: keep)
+                    self.upload(plain, source: .local(patched), bundleID: o.bundleID.isEmpty ? bundleID : o.bundleID,
+                                version: o.version.isEmpty ? version : o.version, title: v.title, icon: icon, cert: cert, deleteSource: patched)
+                    completion?()
                 }
+            } catch {
+                await MainActor.run { self.transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) }; completion?() }
+            }
+        }
+    }
+
+    /// التنزيل خلص وكان ينتظر تعديل على الجهاز
+    private func continuePrep(_ prep: Prep, file: URL) {
+        var remaining = prep.variants.count
+        for v in prep.variants {
+            patchAndUpload(v, file: file, deleteFile: false, bundleID: prep.bundleID, version: prep.version, icon: prep.icon, cert: prep.cert) {
+                remaining -= 1
+                if remaining == 0 { try? FileManager.default.removeItem(at: file) }
             }
         }
     }
