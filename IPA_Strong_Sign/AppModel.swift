@@ -1,35 +1,29 @@
 import SwiftUI
 import UIKit
 
-/// حالة عملية توقيع/تنزيل ظاهرة بالواجهة
-struct Job: Identifiable, Equatable {
-    enum Stage: Equatable { case downloading, uploading, signing, done, failed(String) }
-    let id: String
-    var title: String
-    var iconURL: URL?
-    var stage: Stage
-    var progress: Double = 0
-    var installURL: URL?
-
-    var label: String {
-        switch stage {
-        case .downloading: return "جارٍ التنزيل…"
-        case .uploading: return "جارٍ الرفع للسيرفر…"
-        case .signing: return "جارٍ التوقيع…"
-        case .done: return installURL == nil ? "تمت الإضافة للمكتبة" : "تم التوقيع — جاهز للتثبيت"
-        case .failed(let m): return m
-        }
-    }
-    var isRunning: Bool { [.downloading, .uploading, .signing].contains(stage) }
+/// قوائم محسوبة مرة وحدة بعد تحميل السورس (حتى الشاشات ما تعيد الفرز كل مرة → بدون تقطيع)
+struct Shelves {
+    var byCategory: [AppCategory: [CatalogApp]] = [:]
+    var nonGames: [CatalogApp] = []
+    var todayApps: [CatalogApp] = []
+    var todayGames: [CatalogApp] = []
+    var featuredApps: [CatalogApp] = []
+    var featuredGames: [CatalogApp] = []
+    var recentAll: [CatalogApp] = []
+    var recentApps: [CatalogApp] = []
+    var recentGames: [CatalogApp] = []
+    var suggestions: [CatalogApp] = []
 }
 
 @MainActor
 final class AppModel: ObservableObject {
-    static let defaultSource = "https://raw.githubusercontent.com/sgad73055-code/ipastrong/main/ipastrong.json"
-    static let defaultServer = "https://ipastrong-3.onrender.com"
+    static let featuredKeys = ["instagram", "tiktok", "telegram", "whatsapp", "youtube", "snapchat", "spotify", "facebook", "netflix", "twitter", "x++"]
+    static let gameKeys = ["pubg", "minecraft", "8 ball", "subway", "roblox", "clash", "car parking", "pes", "fifa", "brawl"]
 
     // السورس
     @Published var catalog: [CatalogApp] = []
+    @Published var news: [NewsItem] = []
+    @Published var shelves = Shelves()
     @Published var loading = false
     @Published var loadError: String?
     @Published var lastUpdated: Date?
@@ -37,31 +31,46 @@ final class AppModel: ObservableObject {
     // المكتبة والشهادات
     @Published var library: [LocalApp] = []
     @Published var certificates: [Certificate] = []
-    @Published var jobs: [Job] = []
     @Published var toast: String?
     @Published var pendingCertFiles: [URL] = []
 
     // الإعدادات
-    @Published var sources: [String] { didSet { UserDefaults.standard.set(sources, forKey: "sources") } }
-    @Published var server: String { didSet { UserDefaults.standard.set(server, forKey: "server") } }
+    /// سورسات المستخدم الإضافية (السورس الرسمي مخفي وما ينحذف)
+    @Published var sources: [String] { didSet { UserDefaults.standard.set(sources, forKey: "userSources") } }
     @Published var defaultCertID: UUID? { didSet { UserDefaults.standard.set(defaultCertID?.uuidString, forKey: "defaultCert") } }
     @Published var autoInstall: Bool { didSet { UserDefaults.standard.set(autoInstall, forKey: "autoInstall") } }
+    @Published var serverVersion = 0
+    @Published var serverOnline: Bool?
 
+    let transfers = TransferCenter.shared
     let docs: URL
     private var appsDir: URL { docs.appendingPathComponent("Apps", isDirectory: true) }
     private var certsDir: URL { docs.appendingPathComponent("Certificates", isDirectory: true) }
     private var iconsDir: URL { docs.appendingPathComponent("Icons", isDirectory: true) }
+    /// معلومات ما بعد التوقيع لكل مهمة (حذف بعد التوقيع…)
+    private var afterSign: [String: (deleteLocal: UUID?, install: Bool)] = [:]
+
+    /// سيرفر التوقيع (مخفي عن الواجهة)
+    var server: String { UserDefaults.standard.string(forKey: "serverOverride") ?? Secrets.signServer }
+    var allSources: [String] { [Secrets.officialSource] + sources }
 
     init() {
         docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let d = UserDefaults.standard
-        sources = (d.stringArray(forKey: "sources") ?? []).isEmpty ? [Self.defaultSource] : d.stringArray(forKey: "sources")!
-        server = d.string(forKey: "server") ?? Self.defaultServer
+        let official = Secrets.officialSource
+        // نقل السورسات من النسخة القديمة بدون السورس الرسمي
+        let old = (d.stringArray(forKey: "userSources") ?? d.stringArray(forKey: "sources") ?? []).filter { $0 != official }
+        sources = old
+        d.removeObject(forKey: "sources"); d.removeObject(forKey: "server")
         defaultCertID = d.string(forKey: "defaultCert").flatMap(UUID.init(uuidString:))
         autoInstall = d.object(forKey: "autoInstall") as? Bool ?? true
         for dir in [appsDir, certsDir, iconsDir] { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         library = load("library.json") ?? []
         certificates = load("certificates.json") ?? []
+
+        transfers.onDownloaded = { [weak self] key, file in self?.finishDownload(key: key, file: file) }
+        transfers.onSignResponse = { [weak self] key, data, status in self?.finishSign(key: key, data: data, status: status) }
+        transfers.restore()
     }
 
     // MARK: حفظ
@@ -83,41 +92,71 @@ final class AppModel: ObservableObject {
         guard !loading else { return }
         loading = true; loadError = nil
         defer { loading = false }
-        var all: [CatalogApp] = []
-        var failed = 0
-        for s in sources {
-            guard let url = URL(string: s) else { failed += 1; continue }
-            do {
-                var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 60
-                let (data, _) = try await URLSession.shared.data(for: req)
-                let offset = all.count
-                let parsed: [CatalogApp] = try await Task.detached(priority: .userInitiated) {
-                    let obj = try JSONSerialization.jsonObject(with: data)
-                    let list = (obj as? [[String: Any]]) ?? ((obj as? [String: Any])?["apps"] as? [[String: Any]]) ?? []
-                    return list.enumerated().compactMap { CatalogApp(json: $0.element, index: offset + $0.offset) }
-                }.value
-                all += parsed
-            } catch { failed += 1 }
+        let urls = allSources
+        // كل السورسات بالتوازي
+        let results: [(Int, Data)] = await withTaskGroup(of: (Int, Data)?.self) { group in
+            for (i, s) in urls.enumerated() {
+                group.addTask {
+                    guard let url = URL(string: s) else { return nil }
+                    var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 45
+                    guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { return nil }
+                    return (i, data)
+                }
+            }
+            var out: [(Int, Data)] = []
+            for await r in group { if let r { out.append(r) } }
+            return out.sorted { $0.0 < $1.0 }
         }
-        if all.isEmpty { loadError = "ما كدرنا نحمّل السورس. تأكد من الاتصال وحاول مرة ثانية." }
-        else { catalog = all; lastUpdated = Date() }
-        if failed > 0, !all.isEmpty { flash("تعذّر تحميل \(failed) من السورسات") }
+        let built: ([CatalogApp], [NewsItem], Shelves, Int) = await Task.detached(priority: .userInitiated) {
+            var all: [CatalogApp] = []; var news: [NewsItem] = []; var parsed = 0
+            for (_, data) in results {
+                guard let obj = try? JSONSerialization.jsonObject(with: data) else { continue }
+                let dict = obj as? [String: Any]
+                let apps = (obj as? [[String: Any]]) ?? (dict?["apps"] as? [[String: Any]]) ?? []
+                let n = (dict?["news"] as? [[String: Any]]) ?? []
+                let offset = all.count, nOffset = news.count
+                all += apps.enumerated().compactMap { CatalogApp(json: $0.element, index: offset + $0.offset) }
+                news += n.enumerated().compactMap { NewsItem(json: $0.element, index: nOffset + $0.offset) }
+                parsed += 1
+            }
+            return (all, news, AppModel.buildShelves(all), parsed)
+        }.value
+        let failed = urls.count - built.3
+        if built.0.isEmpty { loadError = "ما كدرنا نحمّل السورس. تأكد من الاتصال وحاول مرة ثانية." }
+        else { catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date() }
+        if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من السورسات") }
+        Task { await checkServer() }
     }
 
-    func apps(in c: AppCategory) -> [CatalogApp] { catalog.filter { $0.category == c } }
-    var nonGames: [CatalogApp] { catalog.filter { $0.category != .games } }
-    func recent(_ list: [CatalogApp], _ n: Int) -> [CatalogApp] {
-        Array(list.filter { $0.date != nil }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }.prefix(n))
-    }
-    func featured(_ list: [CatalogApp], keys: [String], _ n: Int) -> [CatalogApp] {
-        var out: [CatalogApp] = []; var used = Set<String>()
-        for k in keys where out.count < n {
-            if let a = list.filter({ !used.contains($0.id) && $0.searchKey.contains(k) && $0.iconURL != nil })
-                .max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }) { out.append(a); used.insert(a.id) }
+    nonisolated static func buildShelves(_ all: [CatalogApp]) -> Shelves {
+        var s = Shelves()
+        s.byCategory = Dictionary(grouping: all, by: \.category)
+        s.nonGames = all.filter { $0.category != .games }
+        let games = s.byCategory[.games] ?? []
+        func recent(_ l: [CatalogApp], _ n: Int) -> [CatalogApp] {
+            Array(l.filter { $0.date != nil }.sorted { $0.date! > $1.date! }.prefix(n))
         }
-        for a in list where out.count < n && !used.contains(a.id) && a.iconURL != nil { out.append(a); used.insert(a.id) }
-        return out
+        func featured(_ list: [CatalogApp], _ keys: [String], _ n: Int) -> [CatalogApp] {
+            var out: [CatalogApp] = []; var used = Set<String>()
+            for k in keys where out.count < n {
+                if let a = list.filter({ !used.contains($0.id) && $0.searchKey.contains(k) && $0.iconURL != nil })
+                    .max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }) { out.append(a); used.insert(a.id) }
+            }
+            for a in list where out.count < n && !used.contains(a.id) && a.iconURL != nil { out.append(a); used.insert(a.id) }
+            return out
+        }
+        s.featuredApps = featured(s.nonGames, featuredKeys, 12)
+        s.featuredGames = featured(games, gameKeys, 12)
+        s.todayApps = Array(s.featuredApps.prefix(3))
+        s.todayGames = Array(s.featuredGames.prefix(6))
+        s.recentAll = recent(all, 4)
+        s.recentApps = recent(s.nonGames, 18)
+        s.recentGames = recent(games, 18)
+        s.suggestions = featured(all, featuredKeys + gameKeys, 5)
+        return s
     }
+
+    func apps(in c: AppCategory) -> [CatalogApp] { shelves.byCategory[c] ?? [] }
     func search(_ q: String) -> [CatalogApp] {
         let n = SearchNormalizer.normalize(q.trimmingCharacters(in: .whitespaces))
         guard !n.isEmpty else { return [] }
@@ -127,13 +166,13 @@ final class AppModel: ObservableObject {
                 return ra != rb ? ra < rb : a.index < b.index
             }
     }
+    func app(bundleID: String) -> CatalogApp? { catalog.first { $0.bundleID == bundleID } }
 
     // MARK: المكتبة
     func fileURL(_ app: LocalApp) -> URL { appsDir.appendingPathComponent(app.fileName) }
     func iconImage(_ app: LocalApp) -> UIImage? { app.iconFile.flatMap { UIImage(contentsOfFile: iconsDir.appendingPathComponent($0).path) } }
     func isInLibrary(_ a: CatalogApp) -> Bool { library.contains { $0.bundleID == a.bundleID && $0.version == a.version && !a.bundleID.isEmpty } }
 
-    /// يضيف ملف IPA (من الملفات أو بعد التنزيل) للمكتبة
     @discardableResult
     func addIPA(at url: URL, move: Bool, origin: String) throws -> LocalApp {
         let info = try IPAReader.read(url)
@@ -163,18 +202,26 @@ final class AppModel: ObservableObject {
         if ok > 0 { flash(ok == 1 ? "تمت إضافة التطبيق للمكتبة" : "تمت إضافة \(ok) تطبيقات") }
     }
 
+    /// تنزيل للمكتبة (بالخلفية)
     func download(_ url: URL, title: String, icon: URL?, key: String) {
-        guard !jobs.contains(where: { $0.id == key && $0.isRunning }) else { return }
-        upsert(Job(id: key, title: title, iconURL: icon, stage: .downloading))
-        Task {
-            do {
-                let tmp = try await Transfer().download(url) { [weak self] p in self?.update(key) { $0.progress = p } }
-                let added = try addIPA(at: tmp, move: true, origin: "downloaded")
-                update(key) { $0.stage = .done; $0.progress = 1 }
-                flash("\(added.name) صار بالمكتبة")
-                dismissLater(key)
-            } catch {
-                update(key) { $0.stage = .failed("فشل التنزيل: \(error.localizedDescription)") }
+        transfers.download(url, key: key, title: title, icon: icon)
+    }
+    private func finishDownload(key: String, file: URL) {
+        let title = transfers.job(key)?.title ?? "التطبيق"
+        // قراءة IPA ممكن تاخذ وقت لملفات كبيرة → خارج الـ main thread
+        Task.detached(priority: .utility) {
+            let info = try? IPAReader.read(file)
+            await MainActor.run {
+                guard info != nil, let added = try? self.addIPA(at: file, move: true, origin: "downloaded") else {
+                    try? FileManager.default.removeItem(at: file)
+                    self.transfers.update(key) { $0.stage = .failed("الملف المنزّل مو IPA صالح") }
+                    return
+                }
+                self.transfers.update(key) { $0.stage = .done; $0.progress = 1; $0.title = added.name }
+                Notifier.post(title: added.name, body: "اكتمل التنزيل وصار بالمكتبة")
+                self.flash("\(added.name) صار بالمكتبة")
+                Task { try? await Task.sleep(nanoseconds: 5_000_000_000); if self.transfers.job(key)?.stage == .done { self.transfers.dismiss(key) } }
+                _ = title
             }
         }
     }
@@ -188,7 +235,9 @@ final class AppModel: ObservableObject {
     func clearLibrary() { library.forEach(remove) }
 
     // MARK: الشهادات
-    var defaultCertificate: Certificate? { certificates.first { $0.id == defaultCertID } ?? certificates.first { !$0.isExpired } }
+    var defaultCertificate: Certificate? { certificates.first { $0.id == defaultCertID && $0.isUsable } ?? certificates.first { $0.isUsable } }
+
+    func certFiles(_ c: Certificate) -> (URL, URL) { (certsDir.appendingPathComponent(c.p12File), certsDir.appendingPathComponent(c.profileFile)) }
 
     func addCertificate(p12: URL, profile: URL, password: String) throws {
         func read(_ u: URL) throws -> Data {
@@ -207,58 +256,118 @@ final class AppModel: ObservableObject {
         certificates.insert(c, at: 0)
         if defaultCertID == nil { defaultCertID = id }
         save()
+        Task { await checkCertificate(c) }
     }
     func removeCertificate(_ c: Certificate) {
-        try? FileManager.default.removeItem(at: certsDir.appendingPathComponent(c.p12File))
-        try? FileManager.default.removeItem(at: certsDir.appendingPathComponent(c.profileFile))
+        let (p, m) = certFiles(c)
+        try? FileManager.default.removeItem(at: p); try? FileManager.default.removeItem(at: m)
         Keychain.delete(c.id.uuidString)
         certificates.removeAll { $0.id == c.id }
         if defaultCertID == c.id { defaultCertID = certificates.first?.id }
         save()
     }
 
+    /// يفحص إذا Apple ألغت الشهادة (OCSP عبر السيرفر)
+    func checkCertificate(_ c: Certificate) async {
+        let (p12, prof) = certFiles(c)
+        guard let p12Data = try? Data(contentsOf: p12), let profData = try? Data(contentsOf: prof),
+              let base = URL(string: server) else { return }
+        let boundary = "chk-\(UUID().uuidString)"
+        var body = Data()
+        func add(_ s: String) { body.append(Data(s.utf8)) }
+        func field(_ n: String, _ v: String) { add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(n)\"\r\n\r\n\(v)\r\n") }
+        func file(_ n: String, _ d: Data) { add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(n)\"; filename=\"\(n)\"\r\n\r\n"); body.append(d); add("\r\n") }
+        field("password", Keychain.get(c.id.uuidString)); file("p12", p12Data); file("profile", profData); add("--\(boundary)--\r\n")
+        var req = URLRequest(url: base.appendingPathComponent("check")); req.httpMethod = "POST"; req.timeoutInterval = 60
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        guard let (data, resp) = try? await URLSession.shared.upload(for: req, from: body),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let status = j["status"] as? String else { return }
+        if let i = certificates.firstIndex(where: { $0.id == c.id }) {
+            certificates[i].ocsp = status; certificates[i].checkedAt = Date(); save()
+            if status == "revoked" { flash("⚠️ الشهادة \(c.name) ملغية من Apple") }
+        }
+    }
+
     // MARK: التوقيع
-    func sign(key: String, title: String, icon: URL?, source: SignSource, bundleID: String, version: String, cert: Certificate) {
-        guard !jobs.contains(where: { $0.id == key && $0.isRunning }) else { return }
-        guard !bundleID.isEmpty else { flash("Bundle ID ناقص لهذا التطبيق"); return }
-        upsert(Job(id: key, title: title, iconURL: icon, stage: .uploading))
-        let req = SignRequest(source: source, bundleID: bundleID, version: version, title: title,
-                              p12: certsDir.appendingPathComponent(cert.p12File), profile: certsDir.appendingPathComponent(cert.profileFile),
-                              password: Keychain.get(cert.id.uuidString))
-        Task {
-            do {
-                let manifest = try await Signer.sign(req, server: server) { [weak self] p in
-                    self?.update(key) { $0.progress = p; if p >= 0.999 { $0.stage = .signing } }
+    /// يوقّع (ويستنسخ إذا clones > 0). كل نسخة مهمة منفصلة.
+    func sign(key: String, title: String, icon: URL?, source: SignSource, bundleID: String, version: String,
+              cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, localID: UUID? = nil, install: Bool? = nil) {
+        guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("Bundle ID ناقص لهذا التطبيق"); return }
+        if options.needsServerV2, serverVersion > 0, serverVersion < 2 {
+            flash("سيرفر التوقيع يحتاج تحديث حتى يدعم أدوات التعديل"); return
+        }
+        let (p12, prof) = certFiles(cert)
+        let password = Keychain.get(cert.id.uuidString)
+        for n in 0...max(0, clones) {
+            var o = options
+            if n > 0 {
+                let base = o.bundleID.isEmpty ? bundleID : o.bundleID
+                o.bundleID = base + ".clone\(n)"
+                o.name = (o.name.isEmpty ? title : o.name) + " \(n + 1)"
+            }
+            let jobKey = n == 0 ? key : key + "#\(n)"
+            guard !transfers.isRunning(jobKey) else { continue }
+            let req = SignRequest(source: source, bundleID: bundleID, version: version, title: title, p12: p12, profile: prof, password: password, options: o)
+            let shown = o.name.isEmpty ? title : o.name
+            transfers.upsert(Job(id: jobKey, kind: .sign, title: shown, iconURL: icon, stage: .waiting))
+            afterSign[jobKey] = (o.deleteAfter && n == clones ? localID : nil, install ?? autoInstall)
+            Task.detached(priority: .userInitiated) { [server] in
+                do {
+                    let boundary = "IPAStrong-\(UUID().uuidString)"
+                    let body = try Signer.buildBody(req, boundary: boundary)
+                    let request = try Signer.request(server: server, path: "sign", boundary: boundary)
+                    await MainActor.run { self.transfers.upload(request, body: body, key: jobKey, title: shown, icon: icon) }
+                } catch {
+                    await MainActor.run { self.transfers.update(jobKey) { $0.stage = .failed(error.localizedDescription) } }
                 }
-                let install = Signer.installURL(manifest)
-                update(key) { $0.stage = .done; $0.progress = 1; $0.installURL = install }
-                if autoInstall, let install { _ = await UIApplication.shared.open(install) }
-            } catch {
-                update(key) { $0.stage = .failed(error.localizedDescription) }
             }
         }
     }
-    func signCatalog(_ a: CatalogApp, cert: Certificate) {
+
+    private func finishSign(key: String, data: Data, status: Int) {
+        let title = transfers.job(key)?.title ?? "التطبيق"
+        let after = afterSign.removeValue(forKey: key)
+        switch Signer.parse(data, status: status) {
+        case .success(let manifest):
+            let install = Signer.installURL(manifest)
+            transfers.update(key) { $0.stage = .done; $0.progress = 1; $0.installURL = install }
+            if let id = after?.deleteLocal, let app = library.first(where: { $0.id == id }) { remove(app) }
+            if after?.install ?? autoInstall, let install {
+                if UIApplication.shared.applicationState == .active { UIApplication.shared.open(install) }
+                else { Notifier.post(title: title, body: "تم التوقيع. اضغط هنا حتى تثبّته.", installURL: install) }
+            }
+        case .failure(let e):
+            transfers.update(key) { $0.stage = .failed(e.localizedDescription) }
+            Notifier.post(title: title, body: e.localizedDescription)
+        }
+    }
+
+    func signCatalog(_ a: CatalogApp, cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, install: Bool? = nil) {
         guard let u = a.downloadURL else { flash("رابط التطبيق غير متوفر"); return }
-        sign(key: a.id, title: a.name, icon: a.iconURL, source: .remote(u), bundleID: a.bundleID, version: a.version, cert: cert)
+        sign(key: a.id, title: a.name, icon: a.iconURL, source: .remote(u), bundleID: a.bundleID, version: a.version, cert: cert, options: options, clones: clones, install: install)
     }
-    func signLocal(_ a: LocalApp, cert: Certificate) {
-        sign(key: a.id.uuidString, title: a.name, icon: nil, source: .local(fileURL(a)), bundleID: a.bundleID, version: a.version, cert: cert)
-    }
-
-    // MARK: المهام
-    func job(_ key: String) -> Job? { jobs.first { $0.id == key } }
-    private func upsert(_ j: Job) { if let i = jobs.firstIndex(where: { $0.id == j.id }) { jobs[i] = j } else { jobs.insert(j, at: 0) } }
-    private func update(_ key: String, _ f: (inout Job) -> Void) { if let i = jobs.firstIndex(where: { $0.id == key }) { f(&jobs[i]) } }
-    func dismissJob(_ key: String) { jobs.removeAll { $0.id == key } }
-    private func dismissLater(_ key: String) {
-        Task { try? await Task.sleep(nanoseconds: 4_000_000_000); if job(key)?.stage == .done && job(key)?.installURL == nil { dismissJob(key) } }
+    func signLocal(_ a: LocalApp, cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, install: Bool? = nil) {
+        sign(key: a.id.uuidString, title: a.name, icon: nil, source: .local(fileURL(a)), bundleID: a.bundleID, version: a.version,
+             cert: cert, options: options, clones: clones, localID: a.id, install: install)
     }
 
-    func checkServer() async -> Bool {
-        guard let u = URL(string: server)?.appendingPathComponent("healthz") else { return false }
+    /// "تثبيت مكرر": يضيف حرفين/رقمين عشوائيين للمعرّف حتى تنثبت النسخة جنب الأصلية
+    static func duplicateID(_ bundle: String) -> String {
+        let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        return bundle + String((0..<2).map { _ in chars.randomElement()! })
+    }
+
+    // MARK: السيرفر
+    func checkServer() async {
+        guard let u = URL(string: server)?.appendingPathComponent("capabilities") else { serverOnline = false; return }
         var r = URLRequest(url: u); r.timeoutInterval = 60
-        guard let (_, resp) = try? await URLSession.shared.data(for: r) else { return false }
-        return (resp as? HTTPURLResponse)?.statusCode == 200
+        guard let (data, resp) = try? await URLSession.shared.data(for: r), let http = resp as? HTTPURLResponse else { serverOnline = false; return }
+        if http.statusCode == 200, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            serverVersion = (j["version"] as? Int) ?? 1; serverOnline = true
+        } else if http.statusCode == 404 {
+            serverVersion = 1; serverOnline = true   // سيرفر قديم بدون /capabilities
+        } else { serverOnline = false }
     }
 }

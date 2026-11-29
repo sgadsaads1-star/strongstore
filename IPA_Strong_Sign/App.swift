@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct IPAStrongApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
+    @StateObject private var transfers = TransferCenter.shared
 
     init() {
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 400 << 20)
@@ -24,6 +26,7 @@ struct IPAStrongApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(model)
+                .environmentObject(transfers)
                 .environment(\.layoutDirection, .rightToLeft)
                 .environment(\.locale, Locale(identifier: "ar"))
                 .preferredColorScheme(.light)
@@ -51,7 +54,6 @@ struct RootView: View {
             BrowseView(games: true).tabItem { Label("الألعاب", systemImage: "gamecontroller") }.tag(1)
             BrowseView(games: false).tabItem { Label("التطبيقات", systemImage: "square.stack.3d.up") }.tag(2)
             LibraryView().tabItem { Label("المكتبة", systemImage: "signature") }.tag(3)
-                .badge(model.jobs.filter(\.isRunning).count)
             SearchView().tabItem { Label("البحث", systemImage: "magnifyingglass") }.tag(4)
         }
         .sheet(isPresented: Binding(get: { !model.pendingCertFiles.isEmpty }, set: { if !$0 { model.pendingCertFiles = [] } })) {
@@ -59,15 +61,23 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
-                if tab != 3, let job = model.jobs.first(where: { $0.isRunning || $0.installURL != nil }) {
-                    JobBanner(job: job).transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                if tab != 3 { FloatingJob() }
                 if let t = model.toast { Toast(text: t).transition(.move(edge: .bottom).combined(with: .opacity)) }
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 58)
             .animation(.spring(response: 0.35), value: model.toast)
-            .animation(.spring(response: 0.35), value: model.jobs)
+
+        }
+    }
+}
+
+/// شريط المهمة العائم — يراقب TransferCenter بس، فتحديث التقدّم ما يعيد رسم المتجر
+struct FloatingJob: View {
+    @EnvironmentObject var transfers: TransferCenter
+    var body: some View {
+        if let job = transfers.jobs.first(where: { $0.isRunning || $0.installURL != nil }) {
+            JobBanner(job: job).transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 }

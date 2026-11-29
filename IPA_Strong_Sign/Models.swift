@@ -242,8 +242,13 @@ struct Certificate: Identifiable, Codable, Hashable {
     var p12File: String
     var profileFile: String
     var added: Date = Date()
+    var ocsp: String? = nil        // valid / revoked / unknown (من فحص السيرفر)
+    var checkedAt: Date? = nil
 
     var isExpired: Bool { (expires ?? .distantFuture) < Date() }
+    var isRevoked: Bool { ocsp == "revoked" }
+    var isUsable: Bool { !isExpired && !isRevoked }
+    var daysLeft: Int? { expires.map { max(0, Calendar.current.dateComponents([.day], from: Date(), to: $0).day ?? 0) } }
     var kind: String { allDevices ? "Enterprise" : (devices > 0 ? "Ad Hoc" : "Development") }
 }
 
@@ -261,4 +266,50 @@ enum Format {
         let f = RelativeDateTimeFormatter(); f.locale = Locale(identifier: "ar"); f.unitsStyle = .full
         return f.localizedString(for: d, relativeTo: Date())
     }
+}
+
+// MARK: - أخبار السورس (بطاقات اليوم)
+
+struct NewsItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let caption: String
+    let imageURL: URL?
+    let url: URL?
+    let appID: String?
+    let tint: Color
+
+    init?(json n: [String: Any], index: Int) {
+        let title = (n["title"] as? String) ?? ""
+        let caption = (n["caption"] as? String) ?? ""
+        guard !(title.isEmpty && caption.isEmpty) else { return nil }
+        self.id = (n["identifier"] as? String) ?? "news-\(index)"
+        self.title = title
+        self.caption = caption
+        self.imageURL = URL.httpURL((n["imageURL"] as? String) ?? "")
+        self.url = URL(string: (n["url"] as? String) ?? "")
+        self.appID = n["appID"] as? String
+        if let hex = n["tintColor"] as? String, let v = UInt32(hex.replacingOccurrences(of: "#", with: ""), radix: 16) { self.tint = Color(hex: v) }
+        else { self.tint = Theme.ink }
+    }
+}
+
+/// مصادر عامة مقترحة (معروفة بمجتمع AltStore/SideStore/Feather).
+/// ممكن بعضها يتوقف؛ التطبيق يتجاهل اللي ما يفتح.
+struct SuggestedSource: Identifiable {
+    var id: String { url }
+    let name: String
+    let note: String
+    let url: String
+
+    static let all: [SuggestedSource] = [
+        .init(name: "SideStore Community", note: "محاكيات وتطبيقات مفتوحة المصدر", url: "https://community-apps.sidestore.io/sidecommunity.json"),
+        .init(name: "Feather", note: "مستودع تطبيق Feather الرسمي", url: "https://raw.githubusercontent.com/khcrysalis/Feather/main/app-repo.json"),
+        .init(name: "Flycast", note: "محاكي Dreamcast", url: "https://flyinghead.github.io/flycast-builds/altstore.json"),
+        .init(name: "iSH", note: "طرفية لينكس على الآيفون", url: "https://ish.app/altstore.json"),
+        .init(name: "Odyssey", note: "أدوات Odyssey", url: "https://theodyssey.dev/altstore/odysseysource.json"),
+        .init(name: "Taurine", note: "أدوات Taurine", url: "https://taurine.app/altstore/taurinestore.json"),
+        .init(name: "Burrito", note: "تطبيقات متنوعة", url: "https://burritosoftware.github.io/altstore/channels/burritosource.json"),
+        .init(name: "Random Source", note: "تطبيقات متنوعة", url: "https://randomblock1.com/altstore/apps.json")
+    ]
 }

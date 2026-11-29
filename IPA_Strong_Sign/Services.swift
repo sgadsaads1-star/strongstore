@@ -141,52 +141,32 @@ enum Keychain {
     }
 }
 
-// MARK: - تنزيل/رفع مع نسبة التقدم
+// MARK: - خيارات التوقيع (مثل ESign)
 
-final class Transfer: NSObject {
-    private var observation: NSKeyValueObservation?
+struct SignOptions {
+    var name = ""            // فارغ = بدون تغيير
+    var version = ""
+    var bundleID = ""
+    var minOS = ""
+    var enableDocs = false   // مشاركة الملفات
+    var rmExtensions = false // حذف الإضافات (PlugIns)
+    var rmWatch = false      // حذف تطبيق الساعة
+    var rmUISD = false       // حذف قيود الأجهزة المدعومة
+    var rmProvision = false  // عدم تضمين ملف البروفايل
+    var weak = false
+    var injections: [URL] = [] // dylib أو deb
+    var icon: URL?
+    var deleteAfter = false
 
-    /// تنزيل ملف لمكان مؤقت مع التقدّم
-    func download(_ url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
-            let task = URLSession.shared.downloadTask(with: url) { tmp, response, error in
-                if let error { cont.resume(throwing: error); return }
-                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                    cont.resume(throwing: AppError.message("السيرفر رجّع خطأ \(http.statusCode).")); return
-                }
-                guard let tmp else { cont.resume(throwing: AppError.message("فشل التنزيل.")); return }
-                let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
-                do { try FileManager.default.moveItem(at: tmp, to: dest); cont.resume(returning: dest) } catch { cont.resume(throwing: error) }
-            }
-            observation = task.progress.observe(\.fractionCompleted) { p, _ in
-                let v = p.fractionCompleted
-                DispatchQueue.main.async { progress(v) }
-            }
-            task.resume()
-        }
-    }
-
-    /// رفع ملف (multipart جاهز) مع التقدّم
-    func upload(_ request: URLRequest, file: URL, progress: @escaping (Double) -> Void) async throws -> (Data, HTTPURLResponse) {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, HTTPURLResponse), Error>) in
-            let task = URLSession.shared.uploadTask(with: request, fromFile: file) { data, response, error in
-                if let error { cont.resume(throwing: error); return }
-                guard let http = response as? HTTPURLResponse else { cont.resume(throwing: AppError.message("رد غير متوقع من السيرفر.")); return }
-                cont.resume(returning: (data ?? Data(), http))
-            }
-            observation = task.progress.observe(\.fractionCompleted) { p, _ in
-                let v = p.fractionCompleted
-                DispatchQueue.main.async { progress(v) }
-            }
-            task.resume()
-        }
+    var needsServerV2: Bool {
+        !name.isEmpty || !version.isEmpty || !bundleID.isEmpty || !minOS.isEmpty || enableDocs || rmExtensions || rmWatch || rmUISD || rmProvision || !injections.isEmpty || icon != nil
     }
 }
 
 // MARK: - التوقيع عبر خدمة التوقيع (signing-service)
 
 enum SignSource {
-    case remote(URL)      // السيرفر يجلب IPA من الرابط بنفسه
+    case remote(URL)      // السيرفر يجلب IPA من الرابط بنفسه (أسرع)
     case local(URL)       // نرفع الملف من الجهاز
 }
 
@@ -198,12 +178,15 @@ struct SignRequest {
     var p12: URL
     var profile: URL
     var password: String
+    var options = SignOptions()
 }
 
 enum Signer {
-    /// يبني جسم multipart بملف مؤقت (حتى ما ينحمّل IPA كامل بالذاكرة)
+    /// يبني جسم multipart بملف مؤقت (حتى ما ينحمّل IPA كامل بالذاكرة، وحتى يشتغل الرفع بالخلفية)
     static func buildBody(_ r: SignRequest, boundary: String) throws -> URL {
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("sign-\(UUID().uuidString).body")
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Uploads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let out = dir.appendingPathComponent("sign-\(UUID().uuidString).body")
         FileManager.default.createFile(atPath: out.path, contents: nil)
         let h = try FileHandle(forWritingTo: out)
         defer { try? h.close() }
@@ -212,7 +195,8 @@ enum Signer {
             write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
         }
         func file(_ name: String, _ filename: String, _ url: URL) throws {
-            write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"; filename=\"\(filename)\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+            let safe = filename.replacingOccurrences(of: "\"", with: "")
+            write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n")
             let r = try FileHandle(forReadingFrom: url)
             defer { try? r.close() }
             while true {
@@ -222,12 +206,25 @@ enum Signer {
             }
             write("\r\n")
         }
+        let o = r.options
         field("bundleId", r.bundleID)
         field("version", r.version)
         field("title", r.title)
         field("password", r.password)
+        if !o.bundleID.isEmpty, o.bundleID != r.bundleID { field("newBundleId", o.bundleID) }
+        if !o.name.isEmpty, o.name != r.title { field("newName", o.name) }
+        if !o.version.isEmpty, o.version != r.version { field("newVersion", o.version) }
+        if !o.minOS.isEmpty { field("minOS", o.minOS) }
+        if o.enableDocs { field("enableDocs", "1") }
+        if o.rmExtensions { field("rmExtensions", "1") }
+        if o.rmWatch { field("rmWatch", "1") }
+        if o.rmUISD { field("rmUISD", "1") }
+        if o.rmProvision { field("rmProvision", "1") }
+        if o.weak { field("weak", "1") }
         try file("p12", "cert.p12", r.p12)
         try file("profile", "profile.mobileprovision", r.profile)
+        for u in o.injections { try file("dylib", u.lastPathComponent, u) }
+        if let icon = o.icon { try file("icon", "icon.png", icon) }
         switch r.source {
         case .remote(let u): field("ipaUrl", u.absoluteString)
         case .local(let u): try file("ipa", "app.ipa", u)
@@ -245,26 +242,31 @@ enum Signer {
         case "file_too_large": return "حجم الملف أكبر من المسموح."
         case "not_an_ipa": return "الملف مو IPA."
         case "sign_failed": return "فشل التوقيع. تأكد من الشهادة وكلمة المرور."
+        case "bad_bundle_id": return "المعرّف الجديد غير صالح (حروف إنكليزية وأرقام ونقاط فقط)."
+        case "bad_name": return "الاسم الجديد طويل أو غير صالح."
+        case "bad_version": return "الإصدار الجديد غير صالح."
+        case "bad_min_os": return "إصدار iOS الأدنى غير صالح."
+        case "bad_deb": return "تعذّر فك ملف deb."
+        case "bad_inject_file": return "ملف الحقن لازم يكون dylib أو deb."
         default: return "خطأ بالسيرفر (\(code))."
         }
     }
 
-    /// يرجّع رابط manifest للتثبيت
-    static func sign(_ r: SignRequest, server: String, progress: @escaping (Double) -> Void) async throws -> URL {
-        guard let base = URL(string: server.trimmingCharacters(in: .whitespaces)), base.scheme == "https" else {
-            throw AppError.message("رابط سيرفر التوقيع غير صالح. عدّله من الإعدادات.")
-        }
-        let boundary = "IPAStrong-\(UUID().uuidString)"
-        let body = try buildBody(r, boundary: boundary)
-        defer { try? FileManager.default.removeItem(at: body) }
-        var req = URLRequest(url: base.appendingPathComponent("sign"))
+    static func request(server: String, path: String, boundary: String) throws -> URLRequest {
+        guard let base = URL(string: server), base.scheme == "https" else { throw AppError.message("سيرفر التوقيع غير متوفر.") }
+        var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = "POST"
-        req.timeoutInterval = 600
+        req.timeoutInterval = 900
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, http) = try await Transfer().upload(req, file: body, progress: progress)
+        return req
+    }
+
+    /// يقرأ رد السيرفر ويرجّع رابط manifest
+    static func parse(_ data: Data, status: Int) -> Result<URL, AppError> {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        if http.statusCode == 200, json?["ok"] as? Bool == true, let s = json?["manifestURL"] as? String, let u = URL(string: s) { return u }
-        throw AppError.message(reason((json?["reason"] as? String) ?? "http_\(http.statusCode)"))
+        if status == 200, json?["ok"] as? Bool == true, let s = json?["manifestURL"] as? String, let u = URL(string: s) { return .success(u) }
+        if status == 0 || (status >= 500 && json == nil) { return .failure(.message("السيرفر ما رد. ممكن جان نايم، حاول مرة ثانية بعد دقيقة.")) }
+        return .failure(.message(reason((json?["reason"] as? String) ?? "http_\(status)")))
     }
 
     static func installURL(_ manifest: URL) -> URL? {
@@ -272,4 +274,10 @@ enum Signer {
         let enc = manifest.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) ?? manifest.absoluteString
         return URL(string: "itms-services://?action=download-manifest&url=" + enc)
     }
+}
+
+/// رد فحص الشهادة من السيرفر
+struct CertCheck {
+    var status: String   // valid / revoked / unknown / error
+    var detail: String
 }

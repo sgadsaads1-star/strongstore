@@ -53,21 +53,30 @@ struct BlurredIcon: View {
 
 struct GetButton: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var transfers: TransferCenter
     let app: CatalogApp
     var big = false
-    @State private var showSheet = false
+    @State private var menu = false
+    @State private var advanced = false
+    @State private var addCert = false
 
     var body: some View {
-        let job = model.job(app.id)
+        let job = transfers.job(app.id) ?? transfers.job(app.id + "-dl")
         Group {
             if let job, job.isRunning {
-                ProgressRing(progress: job.progress, size: big ? 34 : 28)
-                    .frame(width: big ? 120 : 76, height: big ? 36 : 30)
+                Button { transfers.cancel(job.id) } label: {
+                    ProgressRing(progress: job.progress, size: big ? 34 : 28)
+                        .frame(width: big ? 120 : 76, height: big ? 36 : 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("إيقاف")
             } else {
                 Button {
-                    if let u = job?.installURL { UIApplication.shared.open(u) } else { showSheet = true }
+                    if let u = job?.installURL { UIApplication.shared.open(u) }
+                    else if model.defaultCertificate == nil { addCert = true }
+                    else { menu = true }
                 } label: {
-                    Text(label(job))
+                    Text(job?.installURL != nil ? "تثبيت" : "احصل")
                         .font(.system(size: big ? 16 : 14, weight: .bold, design: .rounded))
                         .foregroundStyle(big ? .white : Theme.accent)
                         .frame(minWidth: big ? 120 : 76, minHeight: big ? 36 : 30)
@@ -77,12 +86,22 @@ struct GetButton: View {
                 .buttonStyle(.plain)
             }
         }
-        .sheet(isPresented: $showSheet) { SignSheet(target: .catalog(app)).environmentObject(model) }
-    }
-
-    private func label(_ job: Job?) -> String {
-        if let job, case .done = job.stage, job.installURL != nil { return "تثبيت" }
-        return "احصل"
+        .confirmationDialog("اختر طريقة التثبيت", isPresented: $menu, titleVisibility: .visible) {
+            Button("تحميل وتثبيت مباشر") { if let c = model.defaultCertificate { model.signCatalog(app, cert: c) } }
+            Button("تحميل وتثبيت مكرر") {
+                if let c = model.defaultCertificate {
+                    var o = SignOptions(); o.bundleID = AppModel.duplicateID(app.bundleID)
+                    model.signCatalog(app, cert: c, options: o)
+                }
+            }
+            if let u = app.downloadURL { Button("تنزيل للمكتبة فقط") { model.download(u, title: app.name, icon: app.iconURL, key: app.id + "-dl") } }
+            Button("خيارات متقدمة…") { advanced = true }
+            Button("إلغاء", role: .cancel) {}
+        } message: {
+            Text("التثبيت المكرر يغيّر معرّف Bundle بإضافة حرفين أو رقمين عشوائيين حتى تنثبت النسخة جنب الأصلية.")
+        }
+        .sheet(isPresented: $advanced) { SignSheet(target: .catalog(app)).environmentObject(model).environmentObject(transfers) }
+        .sheet(isPresented: $addCert) { AddCertificateSheet().environmentObject(model) }
     }
 }
 
@@ -175,7 +194,7 @@ struct AccountButton: View {
 // MARK: - شريط المهام (تنزيل / توقيع)
 
 struct JobBanner: View {
-    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var transfers: TransferCenter
     let job: Job
     var body: some View {
         HStack(spacing: 12) {
@@ -183,7 +202,10 @@ struct JobBanner: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 Text(job.label).font(.system(size: 12)).foregroundStyle(isFailed ? Theme.danger : Theme.ink3).lineLimit(2)
-                if job.isRunning { ProgressView(value: job.progress).tint(Theme.accent) }
+                if job.isRunning {
+                    if job.stage == .signing || job.stage == .waiting { ProgressView().progressViewStyle(.linear).tint(Theme.accent) }
+                    else { ProgressView(value: job.progress).tint(Theme.accent) }
+                }
             }
             Spacer(minLength: 0)
             if let u = job.installURL {
@@ -191,12 +213,13 @@ struct JobBanner: View {
                     .font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(.white)
                     .padding(.horizontal, 16).padding(.vertical, 7).background(Theme.accent, in: Capsule())
             }
-            if !job.isRunning {
-                Button { withAnimation { model.dismissJob(job.id) } } label: {
-                    Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.ink3)
-                        .frame(width: 28, height: 28).background(Theme.paper2, in: Circle())
-                }
+            Button {
+                withAnimation { job.isRunning ? transfers.cancel(job.id) : transfers.dismiss(job.id) }
+            } label: {
+                Image(systemName: job.isRunning ? "stop.fill" : "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.ink3)
+                    .frame(width: 28, height: 28).background(Theme.paper2, in: Circle())
             }
+            .accessibilityLabel(job.isRunning ? "إيقاف" : "إغلاق")
         }
         .padding(12)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

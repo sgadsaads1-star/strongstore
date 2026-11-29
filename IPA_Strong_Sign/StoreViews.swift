@@ -1,7 +1,5 @@
 import SwiftUI
 
-private let featuredKeys = ["instagram", "tiktok", "telegram", "whatsapp", "youtube", "snapchat", "spotify", "facebook", "netflix", "twitter", "x++"]
-private let gameKeys = ["pubg", "minecraft", "8 ball", "subway", "roblox", "clash", "car parking", "pes", "fifa", "brawl"]
 
 /// غلاف مشترك: حالة التحميل والخطأ
 struct CatalogGate<Content: View>: View {
@@ -51,14 +49,15 @@ struct TodayView: View {
                     .padding(.top, 8)
 
                     CatalogGate {
-                        let feat = model.featured(model.nonGames, keys: featuredKeys, 3)
-                        let games = model.featured(model.apps(in: .games), keys: gameKeys, 6)
+                        let sh = model.shelves
                         VStack(spacing: 26) {
-                            if let first = feat.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
-                            ListCard(title: "أحدث التحديثات", subtitle: "نسخ نزلت هسه", apps: model.recent(model.catalog, 4))
-                            if games.count > 1 { StoryCard(app: games[0], kicker: "لعبة اليوم", headline: "العب بمميزات ما تلكاها بالأصلية.", tint: Theme.games) }
-                            ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(games.dropFirst().prefix(4)))
-                            if feat.count > 1 { StoryCard(app: feat[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
+                            if let n = model.news.first { NewsCard(item: n) }
+                            if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
+                            ListCard(title: "أحدث التحديثات", subtitle: "نسخ نزلت هسه", apps: sh.recentAll)
+                            if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات ما تلكاها بالأصلية.", tint: Theme.games) }
+                            ForEach(model.news.dropFirst().prefix(4)) { NewsCard(item: $0) }
+                            ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst().prefix(4)))
+                            if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
                             BrandCard()
                         }
                     }
@@ -116,6 +115,45 @@ struct StoryCard: View {
     }
 }
 
+/// بطاقة خبر بصورة كبيرة (من news بالسورس) — مثل بطاقات zsign
+struct NewsCard: View {
+    @EnvironmentObject var model: AppModel
+    let item: NewsItem
+    var body: some View {
+        Group {
+            if let id = item.appID, let a = model.app(bundleID: id) {
+                NavigationLink(value: a) { card }
+            } else {
+                Button { if let u = item.url { UIApplication.shared.open(u) } } label: { card }
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(height: 300)
+                .overlay(
+                    AsyncImage(url: item.imageURL) { phase in
+                        if case .success(let img) = phase { img.resizable().scaledToFill() } else { item.tint.opacity(0.25) }
+                    }
+                )
+                .clipped()
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item.title).font(Theme.display(22, .heavy)).foregroundStyle(.white).lineLimit(2)
+                if !item.caption.isEmpty { Text(item.caption).font(.system(size: 14)).foregroundStyle(.white.opacity(0.85)).lineLimit(3) }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinearGradient(colors: [item.tint.opacity(0.9), Theme.ink], startPoint: .top, endPoint: .bottom))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: .black.opacity(0.15), radius: 22, y: 12)
+    }
+}
+
 /// بطاقة قائمة (عنوان + 4 تطبيقات)
 struct ListCard: View {
     let title: String
@@ -170,12 +208,13 @@ struct BrowseView: View {
         NavigationStack {
             ScrollView {
                 CatalogGate {
-                    let pool = games ? model.apps(in: .games) : model.nonGames
+                    let sh = model.shelves
+                    let pool = games ? model.apps(in: .games) : sh.nonGames
+                    let feat = games ? sh.featuredGames : sh.featuredApps
                     VStack(alignment: .leading, spacing: 30) {
-                        Banners(apps: model.featured(pool, keys: games ? gameKeys : featuredKeys, 6), tint: games ? Theme.games : Theme.accent)
-                        RowsSection(title: "الأحدث", subtitle: "آخر النسخ المضافة", apps: model.recent(pool, 18))
-                        RowsSection(title: games ? "ألعاب مميزة" : "الأكثر طلبًا", subtitle: "اختيار IPA Strong",
-                                    apps: model.featured(pool, keys: games ? gameKeys : featuredKeys, 12), ranked: true)
+                        Banners(apps: Array(feat.prefix(6)), tint: games ? Theme.games : Theme.accent)
+                        RowsSection(title: "الأحدث", subtitle: "آخر النسخ المضافة", apps: games ? sh.recentGames : sh.recentApps)
+                        RowsSection(title: games ? "ألعاب مميزة" : "الأكثر طلبًا", subtitle: "اختيار IPA Strong", apps: feat, ranked: true)
                         if !games {
                             VStack(alignment: .leading, spacing: 12) {
                                 SectionHeader(title: "الأقسام")
@@ -342,7 +381,7 @@ struct AppDetailView: View {
                 .frame(minHeight: 118)
                 .padding(.horizontal, 20)
 
-                if let job = model.job(app.id) ?? model.job(app.id + "-dl") { JobBanner(job: job).padding(.horizontal, 20) }
+                AppJobs(key: app.id)
 
                 // شريط المعلومات
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -479,7 +518,7 @@ struct SearchView: View {
                             }
                             .padding(.horizontal, 20)
                             CatalogGate {
-                                ListCard(title: "جرّب هذي", subtitle: "مختارات", apps: model.featured(model.catalog, keys: featuredKeys + gameKeys, 5))
+                                ListCard(title: "جرّب هذي", subtitle: "مختارات", apps: model.shelves.suggestions)
                             }
                         }
                         .padding(.vertical, 10)
@@ -506,5 +545,14 @@ struct SearchView: View {
             .autocorrectionDisabled()
             .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
         }
+    }
+}
+
+/// مهام تطبيق واحد (تنزيل/توقيع) — منفصلة حتى تحديث التقدّم ما يعيد رسم الصفحة كلها
+struct AppJobs: View {
+    @EnvironmentObject var transfers: TransferCenter
+    let key: String
+    var body: some View {
+        ForEach(transfers.jobs.filter { $0.id == key || $0.id == key + "-dl" || $0.id.hasPrefix(key + "#") }) { JobBanner(job: $0).padding(.horizontal, 20) }
     }
 }
