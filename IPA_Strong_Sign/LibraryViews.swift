@@ -1,0 +1,399 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension UTType {
+    static let ipa = UTType(filenameExtension: "ipa") ?? .zip
+    static let p12 = UTType(filenameExtension: "p12") ?? .data
+    static let mobileProvision = UTType(filenameExtension: "mobileprovision") ?? .data
+}
+
+// MARK: - المكتبة
+
+struct LibraryView: View {
+    @EnvironmentObject var model: AppModel
+    enum Tab: String, CaseIterable { case apps = "التطبيقات", certs = "الشهادات", jobs = "العمليات" }
+    @State private var tab: Tab = .apps
+    @State private var importing = false
+    @State private var addURL = false
+    @State private var addCert = false
+    @State private var signTarget: LocalApp?
+    @State private var settings = false
+    @State private var filter = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    quickActions
+                    Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 20)
+                    switch tab {
+                    case .apps: appsList
+                    case .certs: certsList
+                    case .jobs: jobsList
+                    }
+                }
+                .padding(.vertical, 10)
+            }
+            .background(Theme.paper.ignoresSafeArea())
+            .navigationTitle("المكتبة")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button { importing = true } label: { Label("استيراد IPA من الملفات", systemImage: "folder") }
+                        Button { addURL = true } label: { Label("إضافة من رابط", systemImage: "link") }
+                        Divider()
+                        Button { addCert = true } label: { Label("إضافة شهادة", systemImage: "checkmark.seal") }
+                    } label: { Image(systemName: "plus.circle.fill").font(.system(size: 22)).foregroundStyle(Theme.ink) }
+                }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { settings = true } label: { Image(systemName: "gearshape").foregroundStyle(Theme.ink) }
+                }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.ipa, .zip, .data], allowsMultipleSelection: true) { r in
+                if case .success(let urls) = r { model.importFiles(urls); tab = .apps }
+            }
+            .sheet(isPresented: $addURL) { AddURLSheet().environmentObject(model) }
+            .sheet(isPresented: $addCert) { AddCertificateSheet().environmentObject(model) }
+            .sheet(item: $signTarget) { SignSheet(target: .local($0)).environmentObject(model) }
+            .sheet(isPresented: $settings) { SettingsView().environmentObject(model) }
+        }
+    }
+
+    // أزرار سريعة
+    private var quickActions: some View {
+        HStack(spacing: 10) {
+            quick("استيراد", "square.and.arrow.down.fill", Theme.accent) { importing = true }
+            quick("رابط", "link", Theme.social) { addURL = true }
+            quick("شهادة", "checkmark.seal.fill", Theme.gold) { addCert = true }
+        }
+        .padding(.horizontal, 20)
+    }
+    private func quick(_ t: String, _ s: String, _ c: Color, _ a: @escaping () -> Void) -> some View {
+        Button(action: a) {
+            VStack(spacing: 8) {
+                Image(systemName: s).font(.system(size: 20, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).background(c, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 14).card(radius: 18)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // التطبيقات
+    @ViewBuilder private var appsList: some View {
+        if model.library.isEmpty {
+            EmptyState(symbol: "shippingbox", title: "المكتبة فارغة", message: "استورد ملف IPA من الملفات، أو اضغط \"احصل\" على أي تطبيق بالمتجر ونزّله للمكتبة.")
+        } else {
+            let items = model.library.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+            VStack(spacing: 0) {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.ink3)
+                    TextField("ابحث بالمكتبة", text: $filter)
+                }
+                .padding(12).background(Theme.paper2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.bottom, 8)
+                ForEach(items) { a in
+                    HStack(spacing: 12) {
+                        AppIcon(url: nil, image: model.iconImage(a), size: 56)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(a.name).font(.system(size: 15.5, weight: .semibold)).lineLimit(1)
+                            Text("\(a.version) · \(Format.size(a.size))").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+                            Text(a.bundleID).font(.system(size: 11)).foregroundStyle(Theme.ink3).lineLimit(1)
+                        }
+                        Spacer()
+                        Button("توقيع") { signTarget = a }
+                            .font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 16).padding(.vertical, 7).background(Theme.paper2, in: Capsule())
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        Button { signTarget = a } label: { Label("توقيع وتثبيت", systemImage: "signature") }
+                        ShareLink(item: model.fileURL(a)) { Label("مشاركة ملف IPA", systemImage: "square.and.arrow.up") }
+                        Button(role: .destructive) { withAnimation { model.remove(a) } } label: { Label("حذف", systemImage: "trash") }
+                    }
+                    Divider().padding(.leading, 68)
+                }
+                Text("اضغط مطوّلًا على أي تطبيق للمشاركة أو الحذف · \(model.library.count) تطبيق · \(Format.size(model.librarySize))")
+                    .font(.system(size: 12)).foregroundStyle(Theme.ink3).padding(.top, 10)
+            }
+            .padding(16).card().padding(.horizontal, 20)
+        }
+    }
+
+    // الشهادات
+    @ViewBuilder private var certsList: some View {
+        if model.certificates.isEmpty {
+            VStack(spacing: 14) {
+                EmptyState(symbol: "checkmark.seal", title: "ما عندك شهادة", message: "أضف ملف p12 وملف mobileprovision وكلمة المرور حتى تگدر توقّع التطبيقات.")
+                Button("إضافة شهادة") { addCert = true }.buttonStyle(InkButtonStyle()).padding(.horizontal, 40)
+            }
+        } else {
+            VStack(spacing: 12) {
+                ForEach(model.certificates) { c in CertificateCard(cert: c) }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    // العمليات
+    @ViewBuilder private var jobsList: some View {
+        if model.jobs.isEmpty {
+            EmptyState(symbol: "clock.arrow.circlepath", title: "ماكو عمليات", message: "التنزيلات والتوقيعات تظهر هنا.")
+        } else {
+            VStack(spacing: 10) { ForEach(model.jobs) { JobBanner(job: $0) } }.padding(.horizontal, 20)
+        }
+    }
+}
+
+struct CertificateCard: View {
+    @EnvironmentObject var model: AppModel
+    let cert: Certificate
+    @State private var confirmDelete = false
+
+    var body: some View {
+        let isDefault = model.defaultCertificate?.id == cert.id
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                Image(systemName: "checkmark.seal.fill").font(.system(size: 22)).foregroundStyle(cert.isExpired ? Theme.danger : Theme.ok)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cert.name).font(.system(size: 16, weight: .bold)).lineLimit(2)
+                    Text(cert.team.isEmpty ? cert.kind : "\(cert.team) · \(cert.kind)").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+                }
+                Spacer()
+                if isDefault {
+                    Text("الافتراضية").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 4).background(Theme.ink, in: Capsule())
+                }
+            }
+            HStack(spacing: 0) {
+                pill("الحالة", cert.isExpired ? "منتهية" : "فعّالة", cert.isExpired ? Theme.danger : Theme.ok)
+                pill("تنتهي", Format.date(cert.expires), Theme.ink)
+                pill("الأجهزة", cert.allDevices ? "الكل" : "\(cert.devices)", Theme.ink)
+            }
+            .padding(.vertical, 8)
+            .background(Theme.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            HStack {
+                if !isDefault {
+                    Button("اجعلها الافتراضية") { model.defaultCertID = cert.id }.font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
+                }
+                Spacer()
+                Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }.foregroundStyle(Theme.danger)
+            }
+        }
+        .padding(16)
+        .card()
+        .confirmationDialog("حذف الشهادة؟", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("حذف", role: .destructive) { withAnimation { model.removeCertificate(cert) } }
+        }
+    }
+
+    private func pill(_ k: String, _ v: String, _ c: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(k).font(.system(size: 11)).foregroundStyle(Theme.ink3)
+            Text(v).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(c).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - إضافة شهادة
+
+struct AddCertificateSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    enum Pick { case p12, profile }
+    @State private var picking: Pick?
+    @State private var showPicker = false
+    @State private var p12: URL?
+    @State private var profile: URL?
+    @State private var password = ""
+    @State private var error: String?
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    fileRow("ملف الشهادة", "p12", p12) { picking = .p12; showPicker = true }
+                    fileRow("ملف البروفايل", "mobileprovision", profile) { picking = .profile; showPicker = true }
+                    SecureField("كلمة مرور p12", text: $password).textContentType(.password)
+                } footer: {
+                    Text("الملفات تنحفظ داخل التطبيق فقط، وكلمة المرور بالـKeychain. لا تدخل كلمة مرور Apple ID.")
+                }
+                if let error {
+                    Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger) }
+                }
+                Section {
+                    Button {
+                        guard let p12, let profile else { return }
+                        saving = true
+                        do { try model.addCertificate(p12: p12, profile: profile, password: password); model.flash("تمت إضافة الشهادة"); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                        saving = false
+                    } label: { Text("حفظ الشهادة").frame(maxWidth: .infinity).font(.system(size: 16, weight: .bold)) }
+                    .disabled(p12 == nil || profile == nil || saving)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper.ignoresSafeArea())
+            .navigationTitle("إضافة شهادة")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("إلغاء") { dismiss() } } }
+            .fileImporter(isPresented: $showPicker, allowedContentTypes: picking == .p12 ? [.p12, .pkcs12, .data] : [.mobileProvision, .data]) { r in
+                guard case .success(let u) = r else { return }
+                error = nil
+                if picking == .p12 { p12 = u } else { profile = u }
+            }
+        }
+    }
+
+    private func fileRow(_ title: String, _ ext: String, _ url: URL?, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Image(systemName: url == nil ? "doc.badge.plus" : "doc.fill").foregroundStyle(url == nil ? Theme.accent : Theme.ok).frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(Theme.ink)
+                    Text(url?.lastPathComponent ?? "اختار ملف .\(ext)").font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink3)
+            }
+        }
+    }
+}
+
+// MARK: - إضافة من رابط
+
+struct AddURLSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://example.com/app.ipa", text: $link)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("لصق من الحافظة") { link = UIPasteboard.general.string ?? link }
+                } footer: { Text("رابط مباشر لملف IPA. التنزيل يكمل بالخلفية وتلكاه بالمكتبة.") }
+                Section {
+                    Button {
+                        guard let u = URL.httpURL(link) else { model.flash("الرابط غير صالح"); return }
+                        model.download(u, title: u.lastPathComponent, icon: nil, key: "url-" + u.absoluteString)
+                        dismiss()
+                    } label: { Text("تنزيل للمكتبة").frame(maxWidth: .infinity).font(.system(size: 16, weight: .bold)) }
+                    .disabled(URL.httpURL(link) == nil)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper.ignoresSafeArea())
+            .navigationTitle("إضافة من رابط")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("إلغاء") { dismiss() } } }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - الإعدادات
+
+struct SettingsView: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var newSource = ""
+    @State private var serverState: Bool?
+    @State private var checking = false
+    @State private var confirmClear = false
+
+    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0" }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 14) {
+                        Image("Brand").resizable().scaledToFill().frame(width: 60, height: 60).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("IPA STRONG").font(Theme.display(20))
+                            Text("\(model.catalog.count) تطبيق بالسورس · الإصدار \(appVersion)").font(.system(size: 13)).foregroundStyle(Theme.ink3)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+
+                Section("المصادر") {
+                    ForEach(model.sources, id: \.self) { s in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(URL(string: s)?.host ?? s).font(.system(size: 15, weight: .semibold))
+                            Text(s).font(.system(size: 11)).foregroundStyle(Theme.ink3).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    .onDelete { idx in
+                        model.sources.remove(atOffsets: idx)
+                        if model.sources.isEmpty { model.sources = [AppModel.defaultSource] }
+                    }
+                    HStack {
+                        TextField("رابط سورس جديد (JSON)", text: $newSource).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("إضافة") {
+                            guard URL.httpURL(newSource) != nil, !model.sources.contains(newSource) else { return }
+                            model.sources.append(newSource); newSource = ""
+                            Task { await model.refresh() }
+                        }
+                        .disabled(URL.httpURL(newSource) == nil)
+                    }
+                    Button { Task { await model.refresh() } } label: {
+                        HStack { Text("تحديث السورسات"); Spacer(); if model.loading { ProgressView() } else if let d = model.lastUpdated { Text(Format.ago(d)).foregroundStyle(Theme.ink3) } }
+                    }
+                }
+
+                Section {
+                    TextField("https://…", text: $model.server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button {
+                        checking = true
+                        Task { serverState = await model.checkServer(); checking = false }
+                    } label: {
+                        HStack {
+                            Text("اختبار الاتصال")
+                            Spacer()
+                            if checking { ProgressView() }
+                            else if let s = serverState { Label(s ? "متصل" : "غير متصل", systemImage: s ? "checkmark.circle.fill" : "xmark.circle.fill").foregroundStyle(s ? Theme.ok : Theme.danger) }
+                        }
+                    }
+                    Picker("الشهادة الافتراضية", selection: $model.defaultCertID) {
+                        Text("بدون").tag(UUID?.none)
+                        ForEach(model.certificates) { Text($0.name).tag(UUID?.some($0.id)) }
+                    }
+                    Toggle("فتح التثبيت تلقائيًا بعد التوقيع", isOn: $model.autoInstall)
+                    Button("إرجاع السيرفر الافتراضي") { model.server = AppModel.defaultServer; serverState = nil }
+                } header: { Text("التوقيع") } footer: { Text("أول طلب ممكن يتأخر شوية إذا السيرفر جان نايم.") }
+
+                Section("التخزين") {
+                    HStack { Text("حجم المكتبة"); Spacer(); Text(Format.size(model.librarySize)).foregroundStyle(Theme.ink3) }
+                    Button("مسح كاش الصور") { URLCache.shared.removeAllCachedResponses(); model.flash("تم مسح الكاش") }
+                    Button("حذف كل تطبيقات المكتبة", role: .destructive) { confirmClear = true }
+                }
+
+                Section("حول") {
+                    Link(destination: URL(string: "https://t.me/ipastrong")!) { Label("قناة المتجر على تيليگرام", systemImage: "paperplane.fill") }
+                    Link(destination: URL(string: "https://ipastrong.pages.dev")!) { Label("موقع IPA Strong", systemImage: "globe") }
+                    Link(destination: URL(string: "https://ipastrong.pages.dev/terms/")!) { Label("الشروط والأحكام", systemImage: "doc.text") }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper.ignoresSafeArea())
+            .navigationTitle("الإعدادات")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { dismiss() }.fontWeight(.bold) } }
+            .confirmationDialog("حذف كل تطبيقات المكتبة؟", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("حذف الكل", role: .destructive) { model.clearLibrary() }
+            }
+        }
+        .tint(Theme.accent)
+    }
+}

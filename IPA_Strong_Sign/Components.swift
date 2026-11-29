@@ -1,0 +1,233 @@
+import SwiftUI
+
+// MARK: - أيقونة التطبيق
+
+struct AppIcon: View {
+    var url: URL?
+    var image: UIImage? = nil
+    var size: CGFloat = 60
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let url {
+                AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
+                    switch phase {
+                    case .success(let img): img.resizable().scaledToFill()
+                    default: placeholder
+                    }
+                }
+            } else { placeholder }
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(shape.stroke(Color.black.opacity(0.08), lineWidth: 0.5))
+    }
+
+    private var placeholder: some View {
+        ZStack {
+            Theme.paper2
+            Image(systemName: "app.dashed").font(.system(size: size * 0.38, weight: .medium)).foregroundStyle(Theme.ink3)
+        }
+    }
+}
+
+/// خلفية ضبابية من الأيقونة (للبطاقات الكبيرة)
+struct BlurredIcon: View {
+    var url: URL?
+    var body: some View {
+        Color.clear
+            .overlay(
+                AsyncImage(url: url) { phase in
+                    if case .success(let img) = phase { img.resizable().scaledToFill().blur(radius: 40).saturation(1.5).opacity(0.75) }
+                    else { Theme.paper2 }
+                }
+            )
+            .clipped()
+    }
+}
+
+// MARK: - زر "احصل" مثل آب ستور
+
+struct GetButton: View {
+    @EnvironmentObject var model: AppModel
+    let app: CatalogApp
+    var big = false
+    @State private var showSheet = false
+
+    var body: some View {
+        let job = model.job(app.id)
+        Group {
+            if let job, job.isRunning {
+                ProgressRing(progress: job.progress, size: big ? 34 : 28)
+                    .frame(width: big ? 120 : 76, height: big ? 36 : 30)
+            } else {
+                Button {
+                    if let u = job?.installURL { UIApplication.shared.open(u) } else { showSheet = true }
+                } label: {
+                    Text(label(job))
+                        .font(.system(size: big ? 16 : 14, weight: .bold, design: .rounded))
+                        .foregroundStyle(big ? .white : Theme.accent)
+                        .frame(minWidth: big ? 120 : 76, minHeight: big ? 36 : 30)
+                        .padding(.horizontal, 4)
+                        .background(big ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.paper2), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .sheet(isPresented: $showSheet) { SignSheet(target: .catalog(app)).environmentObject(model) }
+    }
+
+    private func label(_ job: Job?) -> String {
+        if let job, case .done = job.stage, job.installURL != nil { return "تثبيت" }
+        return "احصل"
+    }
+}
+
+struct ProgressRing: View {
+    var progress: Double
+    var size: CGFloat = 28
+    var body: some View {
+        ZStack {
+            Circle().stroke(Theme.paper2, lineWidth: 3)
+            Circle().trim(from: 0, to: max(0.04, progress))
+                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.2), value: progress)
+            RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: size * 0.28, height: size * 0.28)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+// MARK: - صف تطبيق
+
+struct AppRow: View {
+    let app: CatalogApp
+    var rank: Int? = nil
+    var iconSize: CGFloat = 62
+
+    var body: some View {
+        HStack(spacing: 12) {
+            NavigationLink(value: app) {
+                HStack(spacing: 12) {
+                    AppIcon(url: app.iconURL, size: iconSize)
+                    if let rank {
+                        Text("\(rank)").font(Theme.display(17)).foregroundStyle(Theme.ink).frame(width: 22)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.name).font(.system(size: 15.5, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                        Text(app.subtitle).font(.system(size: 13)).foregroundStyle(Theme.ink3).lineLimit(1)
+                        HStack(spacing: 4) {
+                            Image(systemName: app.category.symbol).font(.system(size: 10))
+                            Text(app.category.title)
+                        }
+                        .font(.system(size: 11)).foregroundStyle(app.category.tint)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            GetButton(app: app)
+        }
+    }
+}
+
+// MARK: - عنوان قسم
+
+struct SectionHeader: View {
+    var title: String
+    var subtitle: String? = nil
+    var action: (() -> Void)? = nil
+    var body: some View {
+        HStack(alignment: .lastTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Theme.display(22)).foregroundStyle(Theme.ink)
+                if let subtitle { Text(subtitle).font(.system(size: 13)).foregroundStyle(Theme.ink3) }
+            }
+            Spacer()
+            if let action {
+                Button("عرض الكل", action: action).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.accent)
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+}
+
+// MARK: - زر الحساب (يفتح الإعدادات) مثل آب ستور
+
+struct AccountButton: View {
+    @State private var show = false
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        Button { show = true } label: {
+            Image("Brand").resizable().scaledToFill().frame(width: 34, height: 34).clipShape(Circle())
+                .overlay(Circle().stroke(Theme.line, lineWidth: 1))
+        }
+        .accessibilityLabel("الإعدادات")
+        .sheet(isPresented: $show) { SettingsView().environmentObject(model) }
+    }
+}
+
+// MARK: - شريط المهام (تنزيل / توقيع)
+
+struct JobBanner: View {
+    @EnvironmentObject var model: AppModel
+    let job: Job
+    var body: some View {
+        HStack(spacing: 12) {
+            AppIcon(url: job.iconURL, size: 40)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(job.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Text(job.label).font(.system(size: 12)).foregroundStyle(isFailed ? Theme.danger : Theme.ink3).lineLimit(2)
+                if job.isRunning { ProgressView(value: job.progress).tint(Theme.accent) }
+            }
+            Spacer(minLength: 0)
+            if let u = job.installURL {
+                Button("تثبيت") { UIApplication.shared.open(u) }
+                    .font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 7).background(Theme.accent, in: Capsule())
+            }
+            if !job.isRunning {
+                Button { withAnimation { model.dismissJob(job.id) } } label: {
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.ink3)
+                        .frame(width: 28, height: 28).background(Theme.paper2, in: Circle())
+                }
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
+    }
+    var isFailed: Bool { if case .failed = job.stage { return true }; return false }
+}
+
+struct Toast: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
+            .padding(.horizontal, 18).padding(.vertical, 11)
+            .background(Theme.ink, in: Capsule())
+            .shadow(color: .black.opacity(0.2), radius: 14, y: 6)
+    }
+}
+
+// MARK: - حالة فارغة
+
+struct EmptyState: View {
+    var symbol: String
+    var title: String
+    var message: String
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 40, weight: .light)).foregroundStyle(Theme.ink3)
+            Text(title).font(Theme.display(19)).foregroundStyle(Theme.ink)
+            Text(message).font(.system(size: 14)).foregroundStyle(Theme.ink2).multilineTextAlignment(.center)
+        }
+        .padding(30)
+        .frame(maxWidth: .infinity)
+    }
+}

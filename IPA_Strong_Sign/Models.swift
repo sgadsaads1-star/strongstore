@@ -1,0 +1,264 @@
+import SwiftUI
+
+// MARK: - الأقسام
+
+enum AppCategory: String, CaseIterable, Identifiable, Codable {
+    case games, social, tools, media, education, other
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .games: return "الألعاب"
+        case .social: return "التواصل"
+        case .tools: return "الأدوات"
+        case .media: return "الترفيه"
+        case .education: return "التعليم"
+        case .other: return "أخرى"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .games: return "gamecontroller.fill"
+        case .social: return "bubble.left.and.bubble.right.fill"
+        case .tools: return "wrench.and.screwdriver.fill"
+        case .media: return "play.rectangle.fill"
+        case .education: return "graduationcap.fill"
+        case .other: return "square.grid.2x2.fill"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .games: return Theme.games
+        case .social: return Theme.social
+        case .tools: return Theme.gold
+        case .media: return Theme.purple
+        case .education: return Theme.blue
+        case .other: return Theme.accent
+        }
+    }
+
+    /// نفس منطق التصنيف المستخدم بالموقع
+    static func from(_ raw: Any?) -> AppCategory {
+        let s = (raw as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        if ["games", "game", "ألعاب", "العاب", "الألعاب"].contains(s) { return .games }
+        if ["social", "social networking", "تواصل", "التواصل", "تواصل اجتماعي"].contains(s) { return .social }
+        if ["utilities", "utility", "tools", "أدوات", "ادوات", "أدوات النظام", "productivity"].contains(s) { return .tools }
+        if ["entertainment", "photo-video", "photo & video", "music", "ترفيه", "الترفيه", "تصوير"].contains(s) { return .media }
+        if ["education", "تعليم", "دراسة وذكاء اصطناعي"].contains(s) { return .education }
+        return .other
+    }
+}
+
+// MARK: - تطبيق من السورس
+
+struct CatalogApp: Identifiable, Hashable {
+    let id: String
+    let index: Int
+    let name: String
+    let bundleID: String
+    let version: String
+    let developer: String
+    let description: String
+    let iconURL: URL?
+    let downloadURL: URL?
+    let size: Int64
+    let date: Date?
+    let category: AppCategory
+    let parsed: ParsedDescription
+    let searchKey: String
+
+    var subtitle: String { parsed.features.first ?? (parsed.summary.isEmpty ? category.title : parsed.summary) }
+
+    static func == (a: CatalogApp, b: CatalogApp) -> Bool { a.id == b.id }
+    func hash(into h: inout Hasher) { h.combine(id) }
+
+    /// قراءة مرنة لصيغة AltStore / ESign (مثل normalize بالموقع)
+    init?(json a: [String: Any], index: Int) {
+        let v = (a["versions"] as? [[String: Any]])?.first ?? [:]
+        func str(_ keys: String...) -> String {
+            for k in keys {
+                if let s = a[k] as? String, !s.isEmpty { return s }
+                if let s = v[k] as? String, !s.isEmpty { return s }
+            }
+            return ""
+        }
+        let name = (a["name"] as? String) ?? "تطبيق بدون اسم"
+        let bundle = str("bundleIdentifier", "bundleID", "bundleId")
+        let ver = str("version").isEmpty ? "1.0" : str("version")
+        let dev = str("developerName")
+        let rawDesc = str("localizedDescription", "description", "subtitle")
+        let desc = rawDesc.isEmpty ? "تطبيق متوفر ضمن مكتبة IPA Strong." : rawDesc
+        let sz = (a["size"] as? NSNumber) ?? (v["size"] as? NSNumber)
+        self.index = index
+        self.name = name
+        self.bundleID = bundle
+        self.version = ver
+        self.developer = dev
+        self.description = desc
+        self.iconURL = URL.httpURL(str("iconURL", "icon"))
+        self.downloadURL = URL.httpURL(str("downloadURL", "downloadUrl", "ipaURL", "ipaUrl", "link"))
+        self.size = sz?.int64Value ?? 0
+        self.date = DateParser.parse(str("versionDate", "date"))
+        self.category = AppCategory.from(a["category"])
+        self.parsed = FeatureParser.parse(desc)
+        self.id = "\(index)-\(bundle)-\(ver)"
+        self.searchKey = SearchNormalizer.normalize(name + " " + dev + " " + bundle)
+    }
+}
+
+extension URL {
+    static func httpURL(_ s: String) -> URL? {
+        guard let u = URL(string: s.trimmingCharacters(in: .whitespaces)), let sc = u.scheme?.lowercased(), sc == "https" || sc == "http" else { return nil }
+        return u
+    }
+}
+
+enum DateParser {
+    private static let iso: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
+    private static let isoFrac: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
+    private static let day: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f }()
+    static func parse(_ s: String) -> Date? {
+        guard !s.isEmpty else { return nil }
+        return iso.date(from: s) ?? isoFrac.date(from: s) ?? day.date(from: String(s.prefix(10)))
+    }
+}
+
+enum SearchNormalizer {
+    static func normalize(_ s: String) -> String {
+        var out = s.lowercased()
+        out = out.replacingOccurrences(of: "[\u{064B}-\u{0670}\u{0640}]", with: "", options: .regularExpression)
+        out = out.replacingOccurrences(of: "[إأآٱ]", with: "ا", options: .regularExpression)
+        out = out.replacingOccurrences(of: "ى", with: "ي").replacingOccurrences(of: "ة", with: "ه")
+        return out
+    }
+}
+
+// MARK: - استخراج المميزات من الوصف (نفس منطق الموقع)
+
+struct ParsedDescription: Hashable {
+    var summary: String
+    var features: [String]
+    var rest: String
+}
+
+enum FeatureParser {
+    private static let bullets: Set<Character> = ["-", "–", "•", "▪", "●", "*", "✓", "✔", "➖"]
+    private static let featureHeader = try! NSRegularExpression(pattern: "^[✨⭐️🔥•\\s]*(المميزات|مميزات|الميزات|Features)\\s*[:：]\\s*", options: [.caseInsensitive])
+
+    private static func isEmoji(_ c: Character) -> Bool {
+        guard let s = c.unicodeScalars.first else { return false }
+        return s.properties.isEmojiPresentation || (s.properties.isEmoji && s.value > 0x2100)
+    }
+    private static func stripFeatureHeader(_ s: String) -> String? {
+        let r = NSRange(s.startIndex..., in: s)
+        guard let m = featureHeader.firstMatch(in: s, range: r), let rr = Range(m.range, in: s) else { return nil }
+        return String(s[rr.upperBound...])
+    }
+    private static func splitList(_ s: String) -> [String] {
+        s.components(separatedBy: CharacterSet(charactersIn: "،,|•؛;"))
+            .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+            .filter { $0.count > 1 }
+    }
+    private static func dropLeadingEmoji(_ s: String) -> String {
+        var t = Substring(s)
+        while let f = t.first, isEmoji(f) || f == " " || f == "\u{FE0F}" { t = t.dropFirst() }
+        return String(t)
+    }
+
+    static func parse(_ text: String) -> ParsedDescription {
+        var lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var summary = lines.isEmpty ? "" : lines.removeFirst()
+        var feats: [String] = []
+        var rest: [String] = []
+
+        if let tail = stripFeatureHeader(summary) { feats += splitList(tail); summary = "" }
+        for l in lines {
+            if let f = l.first, bullets.contains(f) {
+                feats.append(String(l.drop(while: { bullets.contains($0) || $0 == " " })))
+            } else if let tail = stripFeatureHeader(l) {
+                feats += splitList(tail)
+            } else if let f = l.first, isEmoji(f), !"✨⭐🔥".contains(f) {
+                feats.append(dropLeadingEmoji(l))
+            } else {
+                rest.append(l)
+            }
+        }
+        // سطر واحد تفصل بين مميزاته إيموجيات
+        if feats.isEmpty {
+            var parts: [String] = []; var cur = ""
+            for c in summary { if isEmoji(c) { parts.append(cur); cur = "" } else { cur.append(c) } }
+            parts.append(cur)
+            let clean = parts.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " .،,:\u{FE0F}\u{200D}")) }.filter { $0.count > 3 }
+            if clean.count >= 3 { summary = clean[0]; feats += clean.dropFirst() }
+        }
+        // "ميزة: شرح  ميزة: شرح" بمسافات مزدوجة
+        if feats.isEmpty {
+            let parts = summary.components(separatedBy: "  ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count > 3 }
+            if parts.count >= 3 { feats = parts; summary = "" }
+        }
+        // "الاسم: ميزة، ميزة، وميزة."
+        if feats.isEmpty, let colon = summary.firstIndex(where: { $0 == ":" || $0 == "：" }) {
+            let head = summary[..<colon].trimmingCharacters(in: .whitespaces)
+            var tail = String(summary[summary.index(after: colon)...])
+            if let dot = tail.range(of: ". ") { tail = String(tail[..<dot.lowerBound]) }
+            let items = tail.components(separatedBy: CharacterSet(charactersIn: "،,"))
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .map { $0.hasPrefix("و") && $0.count > 4 ? String($0.dropFirst()) : $0 }
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+                .filter { $0.count > 2 }
+            if head.count >= 2, head.count <= 70, items.count >= 3 { summary = head; feats = items }
+        }
+        var seen = Set<String>()
+        let unique = feats.map { $0.count > 110 ? String($0.prefix(107)) + "…" : $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        if summary.isEmpty, !rest.isEmpty { summary = rest.removeFirst() }
+        return ParsedDescription(summary: summary, features: Array(unique.prefix(16)), rest: rest.joined(separator: "\n"))
+    }
+}
+
+// MARK: - تطبيق بالمكتبة (IPA على الجهاز)
+
+struct LocalApp: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var bundleID: String
+    var version: String
+    var fileName: String
+    var iconFile: String?
+    var size: Int64
+    var added: Date = Date()
+    var origin: String = "imported"
+}
+
+// MARK: - الشهادة (p12 + mobileprovision)
+
+struct Certificate: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var team: String
+    var expires: Date?
+    var devices: Int
+    var allDevices: Bool
+    var appIDPrefix: String
+    var p12File: String
+    var profileFile: String
+    var added: Date = Date()
+
+    var isExpired: Bool { (expires ?? .distantFuture) < Date() }
+    var kind: String { allDevices ? "Enterprise" : (devices > 0 ? "Ad Hoc" : "Development") }
+}
+
+enum Format {
+    static func size(_ n: Int64) -> String {
+        guard n > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+    }
+    static let arabicDate: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "ar"); f.dateStyle = .medium; return f
+    }()
+    static func date(_ d: Date?) -> String { d.map { arabicDate.string(from: $0) } ?? "—" }
+    static func ago(_ d: Date?) -> String {
+        guard let d else { return "—" }
+        let f = RelativeDateTimeFormatter(); f.locale = Locale(identifier: "ar"); f.unitsStyle = .full
+        return f.localizedString(for: d, relativeTo: Date())
+    }
+}

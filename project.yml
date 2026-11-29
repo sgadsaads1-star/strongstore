@@ -1,24 +1,35 @@
 name: IPA_Strong_Sign
 options:
   bundleIdPrefix: com.ipastrong
+  developmentLanguage: ar
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: 0.9.19
 settings:
   base:
     IPHONEOS_DEPLOYMENT_TARGET: '16.0'
     SWIFT_VERSION: '5.9'
     TARGETED_DEVICE_FAMILY: '1'
+    MARKETING_VERSION: '1.0.0'
+    CURRENT_PROJECT_VERSION: '1'
 targets:
   IPA_Strong_Sign:
     type: application
     platform: iOS
     sources: [IPA_Strong_Sign]
+    dependencies:
+      - package: ZIPFoundation
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ipastrong.sign
-        INFOPLIST_KEY_CFBundleDisplayName: IPA Strong Sign
-        INFOPLIST_KEY_UIApplicationSupportsDocumentBrowser: 'NO'
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_NAME: IPA Strong
         GENERATE_INFOPLIST_FILE: 'YES'
-        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        INFOPLIST_KEY_CFBundleDisplayName: IPA Strong
+        INFOPLIST_KEY_UIUserInterfaceStyle: Light
+        INFOPLIST_KEY_UILaunchScreen_Generation: 'YES'
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: 'YES'
         INFOPLIST_KEY_UIFileSharingEnabled: 'YES'
-        INFOPLIST_KEY_UISupportsDocumentBrowser: 'NO'
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

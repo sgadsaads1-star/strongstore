@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - 'claude/**'
 
 jobs:
   build:
@@ -13,6 +14,9 @@ jobs:
     steps:
       - name: Download project
         uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -29,16 +33,16 @@ jobs:
             -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build | tee build.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" ; exit ${PIPESTATUS[0]}
 
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/*.app Payload/
-          zip -qr IPA_Strong_Sign_unsigned.ipa Payload
+          zip -qr IPA_Strong.ipa Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: IPA-Strong-Sign
-          path: IPA_Strong_Sign_unsigned.ipa
+          name: IPA-Strong
+          path: IPA_Strong.ipa
