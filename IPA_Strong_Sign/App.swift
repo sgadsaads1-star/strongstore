@@ -30,8 +30,12 @@ struct IPAStrongApp: App {
                 .tint(Theme.accent)
                 .task { await model.refresh() }
                 .onOpenURL { url in
-                    // فتح ملف IPA من تطبيق الملفات أو المشاركة
-                    if url.pathExtension.lowercased() == "ipa" { model.importFiles([url]) }
+                    // "فتح بواسطة IPA Strong" من الملفات أو تيليگرام
+                    let ext = url.pathExtension.lowercased()
+                    if ext == "ipa" { model.importFiles([url]) }
+                    else if CertImporter.p12Exts.contains(ext) || CertImporter.profileExts.contains(ext) || ext == "zip" || ext == "txt" {
+                        if let local = CertImporter.localCopy(url) { model.pendingCertFiles.append(local) }
+                    }
                 }
         }
     }
@@ -49,6 +53,9 @@ struct RootView: View {
             LibraryView().tabItem { Label("المكتبة", systemImage: "signature") }.tag(3)
                 .badge(model.jobs.filter(\.isRunning).count)
             SearchView().tabItem { Label("البحث", systemImage: "magnifyingglass") }.tag(4)
+        }
+        .sheet(isPresented: Binding(get: { !model.pendingCertFiles.isEmpty }, set: { if !$0 { model.pendingCertFiles = [] } })) {
+            AddCertificateSheet(initial: model.pendingCertFiles).environmentObject(model)
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {

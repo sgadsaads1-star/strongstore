@@ -51,8 +51,8 @@ struct LibraryView: View {
                     Button { settings = true } label: { Image(systemName: "gearshape").foregroundStyle(Theme.ink) }
                 }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.ipa, .zip, .data], allowsMultipleSelection: true) { r in
-                if case .success(let urls) = r { model.importFiles(urls); tab = .apps }
+            .sheet(isPresented: $importing) {
+                DocumentPicker(types: [.item], multiple: true) { urls in model.importFiles(urls); tab = .apps }.ignoresSafeArea()
             }
             .sheet(isPresented: $addURL) { AddURLSheet().environmentObject(model) }
             .sheet(isPresented: $addCert) { AddCertificateSheet().environmentObject(model) }
@@ -206,37 +206,58 @@ struct CertificateCard: View {
 struct AddCertificateSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    enum Pick { case p12, profile }
-    @State private var picking: Pick?
-    @State private var showPicker = false
-    @State private var p12: URL?
-    @State private var profile: URL?
+    var initial: [URL] = []
+    @State private var picker = false
+    @State private var files = CertFiles()
     @State private var password = ""
+    @State private var showPassword = false
     @State private var error: String?
-    @State private var saving = false
+    @State private var note: String?
+    @State private var consumed = 0
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    fileRow("ملف الشهادة", "p12", p12) { picking = .p12; showPicker = true }
-                    fileRow("ملف البروفايل", "mobileprovision", profile) { picking = .profile; showPicker = true }
-                    SecureField("كلمة مرور p12", text: $password).textContentType(.password)
-                } footer: {
-                    Text("الملفات تنحفظ داخل التطبيق فقط، وكلمة المرور بالـKeychain. لا تدخل كلمة مرور Apple ID.")
-                }
-                if let error {
-                    Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger) }
+                    Button { picker = true } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.badge.plus").font(.system(size: 22, weight: .semibold)).foregroundStyle(.white)
+                                .frame(width: 46, height: 46).background(Theme.accent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("اختيار ملفات الشهادة").font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.ink)
+                                Text("اختار ملف p12 و mobileprovision سوا، أو ملف zip مالت الشهادة").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
                 }
                 Section {
+                    status("ملف الشهادة (.p12)", files.p12)
+                    status("ملف البروفايل (.mobileprovision)", files.profile)
+                    HStack {
+                        Group {
+                            if showPassword { TextField("كلمة مرور p12", text: $password) }
+                            else { SecureField("كلمة مرور p12", text: $password) }
+                        }
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button { showPassword.toggle() } label: { Image(systemName: showPassword ? "eye.slash" : "eye").foregroundStyle(Theme.ink3) }
+                            .buttonStyle(.plain)
+                    }
+                } header: { Text("الملفات") } footer: {
+                    Text("الملفات تنحفظ داخل التطبيق فقط، وكلمة المرور بالـKeychain. إذا الشهادة بدون كلمة مرور خلّي الحقل فارغ.")
+                }
+                if let note { Section { Label(note, systemImage: "info.circle.fill").foregroundStyle(Theme.accent) } }
+                if let error { Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger) } }
+                Section {
                     Button {
-                        guard let p12, let profile else { return }
-                        saving = true
-                        do { try model.addCertificate(p12: p12, profile: profile, password: password); model.flash("تمت إضافة الشهادة"); dismiss() }
-                        catch { self.error = error.localizedDescription }
-                        saving = false
+                        guard let p12 = files.p12, let profile = files.profile else { return }
+                        do {
+                            try model.addCertificate(p12: p12, profile: profile, password: password)
+                            model.flash("تمت إضافة الشهادة")
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
                     } label: { Text("حفظ الشهادة").frame(maxWidth: .infinity).font(.system(size: 16, weight: .bold)) }
-                    .disabled(p12 == nil || profile == nil || saving)
+                    .disabled(files.p12 == nil || files.profile == nil)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -244,24 +265,36 @@ struct AddCertificateSheet: View {
             .navigationTitle("إضافة شهادة")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("إلغاء") { dismiss() } } }
-            .fileImporter(isPresented: $showPicker, allowedContentTypes: picking == .p12 ? [.p12, .pkcs12, .data] : [.mobileProvision, .data]) { r in
-                guard case .success(let u) = r else { return }
-                error = nil
-                if picking == .p12 { p12 = u } else { profile = u }
+            .sheet(isPresented: $picker) {
+                DocumentPicker(types: [.item], multiple: true) { take($0) }.ignoresSafeArea()
+            }
+            .onAppear { if !initial.isEmpty { take(initial); consumed = model.pendingCertFiles.count } }
+            .onChange(of: model.pendingCertFiles) { list in
+                // ملف ثاني انفتح من تطبيق ثاني والورقة مفتوحة
+                if list.count > consumed { take(Array(list[consumed...])); consumed = list.count }
             }
         }
     }
 
-    private func fileRow(_ title: String, _ ext: String, _ url: URL?, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Image(systemName: url == nil ? "doc.badge.plus" : "doc.fill").foregroundStyle(url == nil ? Theme.accent : Theme.ok).frame(width: 26)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(Theme.ink)
-                    Text(url?.lastPathComponent ?? "اختار ملف .\(ext)").font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink3)
+    private func take(_ urls: [URL]) {
+        error = nil
+        CertImporter.collect(urls, into: &files)
+        if let pw = files.password, password.isEmpty { password = pw; note = "لكينا كلمة المرور داخل الملفات وعبّيناها تلقائيًا." }
+        var missing: [String] = []
+        if files.p12 == nil { missing.append("p12") }
+        if files.profile == nil { missing.append("mobileprovision") }
+        if !missing.isEmpty { note = "باقي تختار ملف: " + missing.joined(separator: " و ") }
+        else if files.password == nil { note = "تمام، الملفين جاهزين. اكتب كلمة المرور واحفظ." }
+        if !files.skipped.isEmpty { error = "ملفات مو مدعومة: " + files.skipped.joined(separator: "، ") ; files.skipped = [] }
+    }
+
+    private func status(_ title: String, _ url: URL?) -> some View {
+        HStack {
+            Image(systemName: url == nil ? "circle.dashed" : "checkmark.circle.fill")
+                .foregroundStyle(url == nil ? Theme.ink3 : Theme.ok).font(.system(size: 20))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundStyle(Theme.ink)
+                Text(url?.lastPathComponent ?? "ما مختار").font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1).truncationMode(.middle)
             }
         }
     }

@@ -20,6 +20,27 @@ targets:
     sources: [IPA_Strong_Sign]
     dependencies:
       - package: ZIPFoundation
+    info:
+      path: IPA_Strong_Sign/Info.plist
+      properties:
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: iOS App
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.apple.itunes.ipa]
+          - CFBundleTypeName: Signing Certificate
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.rsa.pkcs-12, com.apple.mobileprovision, public.zip-archive]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.apple.itunes.ipa
+            UTTypeDescription: iOS App
+            UTTypeConformsTo: [public.zip-archive, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [ipa]
+          - UTTypeIdentifier: com.apple.mobileprovision
+            UTTypeDescription: Provisioning Profile
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [mobileprovision]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ipastrong.sign

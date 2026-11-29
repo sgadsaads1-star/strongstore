@@ -39,6 +39,7 @@ final class AppModel: ObservableObject {
     @Published var certificates: [Certificate] = []
     @Published var jobs: [Job] = []
     @Published var toast: String?
+    @Published var pendingCertFiles: [URL] = []
 
     // الإعدادات
     @Published var sources: [String] { didSet { UserDefaults.standard.set(sources, forKey: "sources") } }
