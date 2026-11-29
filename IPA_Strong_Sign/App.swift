@@ -5,19 +5,20 @@ struct IPAStrongApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
     @StateObject private var transfers = TransferCenter.shared
+    @AppStorage("appearance") private var appearance = Appearance.system.rawValue
 
     init() {
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 400 << 20)
         let nav = UINavigationBarAppearance()
         nav.configureWithTransparentBackground()
-        nav.backgroundColor = UIColor(Theme.paper).withAlphaComponent(0.92)
-        nav.largeTitleTextAttributes = [.foregroundColor: UIColor(Theme.ink), .font: UIFont.systemFont(ofSize: 34, weight: .heavy)]
-        nav.titleTextAttributes = [.foregroundColor: UIColor(Theme.ink)]
+        nav.backgroundColor = Theme.uiPaper.withAlphaComponent(0.92)
+        nav.largeTitleTextAttributes = [.foregroundColor: Theme.uiInk, .font: UIFont.systemFont(ofSize: 34, weight: .heavy)]
+        nav.titleTextAttributes = [.foregroundColor: Theme.uiInk]
         UINavigationBar.appearance().standardAppearance = nav
         UINavigationBar.appearance().scrollEdgeAppearance = nav
         let tab = UITabBarAppearance()
         tab.configureWithDefaultBackground()
-        tab.backgroundColor = UIColor(Theme.card).withAlphaComponent(0.9)
+        tab.backgroundColor = Theme.uiCard.withAlphaComponent(0.9)
         UITabBar.appearance().standardAppearance = tab
         UITabBar.appearance().scrollEdgeAppearance = tab
     }
@@ -29,7 +30,7 @@ struct IPAStrongApp: App {
                 .environmentObject(transfers)
                 .environment(\.layoutDirection, .rightToLeft)
                 .environment(\.locale, Locale(identifier: "ar"))
-                .preferredColorScheme(.light)
+                .preferredColorScheme(Appearance(rawValue: appearance)?.scheme)
                 .tint(Theme.accent)
                 .task { await model.refresh() }
                 .onOpenURL { url in

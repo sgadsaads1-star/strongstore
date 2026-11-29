@@ -194,7 +194,11 @@ enum FeatureParser {
         // "ميزة: شرح  ميزة: شرح" بمسافات مزدوجة
         if feats.isEmpty {
             let parts = summary.components(separatedBy: "  ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count > 3 }
-            if parts.count >= 3 { feats = parts; summary = "" }
+            if parts.count >= 3 {
+                // أول جزء بدون شرطة = وصف عام (مثل "سينمانا آخر إصدار V5.0.0")
+                if let first = parts.first, !first.hasPrefix("-"), !first.contains(":") { summary = first; feats = Array(parts.dropFirst()) }
+                else { feats = parts; summary = "" }
+            }
         }
         // "الاسم: ميزة، ميزة، وميزة."
         if feats.isEmpty, let colon = summary.firstIndex(where: { $0 == ":" || $0 == "：" }) {
@@ -208,9 +212,19 @@ enum FeatureParser {
                 .filter { $0.count > 2 }
             if head.count >= 2, head.count <= 70, items.count >= 3 { summary = head; feats = items }
         }
+        // تنظيف: شيل الشرطات بالبداية، وافصل المميزات الملزوقة بـ " - " بنفس السطر
+        var cleaned: [String] = []
+        for f in feats {
+            for part in f.components(separatedBy: " - ") {
+                let t = String(part.drop(while: { bullets.contains($0) || $0 == " " || $0 == "\u{FE0F}" }))
+                    .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".،,")))
+                if t.count > 1 { cleaned.append(t) }
+            }
+        }
         var seen = Set<String>()
-        let unique = feats.map { $0.count > 110 ? String($0.prefix(107)) + "…" : $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        let unique = cleaned.map { $0.count > 110 ? String($0.prefix(107)) + "…" : $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }
         if summary.isEmpty, !rest.isEmpty { summary = rest.removeFirst() }
+        summary = String(summary.drop(while: { bullets.contains($0) || $0 == " " }))
         return ParsedDescription(summary: summary, features: Array(unique.prefix(16)), rest: rest.joined(separator: "\n"))
     }
 }

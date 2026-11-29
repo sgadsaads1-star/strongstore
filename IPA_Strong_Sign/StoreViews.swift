@@ -51,11 +51,9 @@ struct TodayView: View {
                     CatalogGate {
                         let sh = model.shelves
                         VStack(spacing: 26) {
-                            if let n = model.news.first { NewsCard(item: n) }
                             if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
                             ListCard(title: "أحدث التحديثات", subtitle: "نسخ نزلت هسه", apps: sh.recentAll)
                             if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات ما تلكاها بالأصلية.", tint: Theme.games) }
-                            ForEach(model.news.dropFirst().prefix(4)) { NewsCard(item: $0) }
                             ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst().prefix(4)))
                             if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
                             BrandCard()
@@ -186,14 +184,14 @@ struct BrandCard: View {
             Text("شهادة سنوية بضمان لحد 10 أشهر، والمكتبة كلها بين إيدك.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
             Link(destination: URL(string: "https://t.me/ipastrong")!) {
                 Label("قناة المتجر", systemImage: "paperplane.fill")
-                    .font(.system(size: 15, weight: .bold, design: .rounded)).foregroundStyle(Theme.ink)
+                    .font(.system(size: 15, weight: .bold, design: .rounded)).foregroundStyle(Color(hex: 0x0B1118))
                     .padding(.horizontal, 20).padding(.vertical, 12).background(.white, in: Capsule())
             }
             .padding(.top, 6)
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.ink, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .background(Theme.night, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 20)
     }
 }

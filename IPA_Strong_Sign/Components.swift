@@ -231,9 +231,9 @@ struct JobBanner: View {
 struct Toast: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
+        Text(text).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.onSolid)
             .padding(.horizontal, 18).padding(.vertical, 11)
-            .background(Theme.ink, in: Capsule())
+            .background(Theme.solid, in: Capsule())
             .shadow(color: .black.opacity(0.2), radius: 14, y: 6)
     }
 }

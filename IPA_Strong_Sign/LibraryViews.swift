@@ -180,8 +180,8 @@ struct CertificateCard: View {
                 }
                 Spacer()
                 if isDefault {
-                    Text("الافتراضية").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
-                        .padding(.horizontal, 10).padding(.vertical, 4).background(Theme.ink, in: Capsule())
+                    Text("الافتراضية").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.onSolid)
+                        .padding(.horizontal, 10).padding(.vertical, 4).background(Theme.solid, in: Capsule())
                 }
             }
             HStack(spacing: 8) {
@@ -363,6 +363,7 @@ struct SettingsView: View {
     @State private var newSource = ""
     @State private var checking = false
     @State private var confirmClear = false
+    @AppStorage("appearance") private var appearance = Appearance.system.rawValue
 
     private func addSource(_ raw: String) {
         let s = raw.trimmingCharacters(in: .whitespaces)
@@ -432,6 +433,13 @@ struct SettingsView: View {
                     }
                     Toggle("فتح التثبيت تلقائيًا بعد التوقيع", isOn: $model.autoInstall)
                 } header: { Text("التوقيع") } footer: { Text("أول طلب ممكن يتأخر شوية إذا السيرفر جان نايم.") }
+
+                Section("المظهر") {
+                    Picker("المظهر", selection: $appearance) {
+                        ForEach(Appearance.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                }
 
                 Section("التخزين") {
                     HStack { Text("حجم المكتبة"); Spacer(); Text(Format.size(model.librarySize)).foregroundStyle(Theme.ink3) }
