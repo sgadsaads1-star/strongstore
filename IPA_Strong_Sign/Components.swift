@@ -124,24 +124,19 @@ struct ProgressRing: View {
 struct AppRow: View {
     let app: CatalogApp
     var rank: Int? = nil
-    var iconSize: CGFloat = 62
+    var iconSize: CGFloat = 56
 
     var body: some View {
         HStack(spacing: 12) {
             NavigationLink(value: app) {
                 HStack(spacing: 12) {
-                    AppIcon(url: app.iconURL, size: iconSize)
                     if let rank {
-                        Text("\(rank)").font(Theme.display(17)).foregroundStyle(Theme.ink).frame(width: 22)
+                        Text("\(rank)").font(Theme.display(16)).foregroundStyle(Theme.ink3).frame(width: 18)
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(app.name).font(.system(size: 15.5, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                        Text(app.subtitle).font(.system(size: 13)).foregroundStyle(Theme.ink3).lineLimit(1)
-                        HStack(spacing: 4) {
-                            Image(systemName: app.category.symbol).font(.system(size: 10))
-                            Text(app.category.title)
-                        }
-                        .font(.system(size: 11)).foregroundStyle(app.category.tint)
+                    AppIcon(url: app.iconURL, size: iconSize)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                        Text(app.subtitle).font(.system(size: 12.5)).foregroundStyle(Theme.ink3).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -150,6 +145,7 @@ struct AppRow: View {
             .buttonStyle(.plain)
             GetButton(app: app)
         }
+        .frame(height: iconSize + 14)
     }
 }
 

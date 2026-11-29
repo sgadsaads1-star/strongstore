@@ -9,13 +9,19 @@ struct IPAStrongApp: App {
 
     init() {
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 400 << 20)
-        let nav = UINavigationBarAppearance()
-        nav.configureWithTransparentBackground()
-        nav.backgroundColor = Theme.uiPaper.withAlphaComponent(0.92)
-        nav.largeTitleTextAttributes = [.foregroundColor: Theme.uiInk, .font: UIFont.systemFont(ofSize: 34, weight: .heavy)]
-        nav.titleTextAttributes = [.foregroundColor: Theme.uiInk]
-        UINavigationBar.appearance().standardAppearance = nav
-        UINavigationBar.appearance().scrollEdgeAppearance = nav
+        // شريط علوي: شفاف بأعلى الصفحة، وضبابي واضح عند التمرير (بدون عنوان باهت خلف المحتوى)
+        let edge = UINavigationBarAppearance()
+        edge.configureWithTransparentBackground()
+        edge.largeTitleTextAttributes = [.foregroundColor: Theme.uiInk, .font: UIFont.systemFont(ofSize: 32, weight: .heavy)]
+        edge.titleTextAttributes = [.foregroundColor: Theme.uiInk]
+        let bar = UINavigationBarAppearance()
+        bar.configureWithDefaultBackground()
+        bar.backgroundColor = Theme.uiPaper.withAlphaComponent(0.85)
+        bar.largeTitleTextAttributes = edge.largeTitleTextAttributes
+        bar.titleTextAttributes = edge.titleTextAttributes
+        UINavigationBar.appearance().standardAppearance = bar
+        UINavigationBar.appearance().compactAppearance = bar
+        UINavigationBar.appearance().scrollEdgeAppearance = edge
         let tab = UITabBarAppearance()
         tab.configureWithDefaultBackground()
         tab.backgroundColor = Theme.uiCard.withAlphaComponent(0.9)

@@ -37,22 +37,13 @@ struct TodayView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(dateLine).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink3)
-                            Text("اليوم").font(Theme.display(34, .heavy)).foregroundStyle(Theme.ink)
-                        }
-                        Spacer()
-                        AccountButton()
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
+                    PageHeader(title: "اليوم", kicker: dateLine)
 
                     CatalogGate {
                         let sh = model.shelves
                         VStack(spacing: 26) {
                             if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
-                            ListCard(title: "أحدث التحديثات", subtitle: "أُضيفت مؤخرًا", apps: sh.recentAll)
+                            ListCard(title: "أحدث التحديثات", subtitle: "أُضيفت مؤخرًا", apps: sh.recentAll, all: sh.recentApps + sh.recentGames)
                             if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games) }
                             ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst().prefix(4)))
                             if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
@@ -104,7 +95,7 @@ struct StoryCard: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 440)
+            .frame(height: 400)
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 22, y: 12)
         }
@@ -152,25 +143,57 @@ struct NewsCard: View {
     }
 }
 
-/// بطاقة قائمة (عنوان + 4 تطبيقات)
+/// عنوان الصفحة (موحّد لكل التبويبات): عنوان كبير + سطر صغير + صورة الحساب
+struct PageHeader: View {
+    let title: String
+    var kicker: String? = nil
+    var body: some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let kicker { Text(kicker).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink3) }
+                Text(title).font(Theme.display(34, .heavy)).foregroundStyle(Theme.ink)
+            }
+            Spacer()
+            AccountButton()
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+    }
+}
+
+/// بطاقة قسم: عنوان + حتى 5 تطبيقات + "عرض الكل"
 struct ListCard: View {
     let title: String
     let subtitle: String
     let apps: [CatalogApp]
+    var all: [CatalogApp]? = nil
+    var ranked = false
+    var limit = 5
+
     var body: some View {
-        if !apps.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(subtitle.uppercased()).font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.ink3)
-                    Text(title).font(Theme.display(24, .heavy)).foregroundStyle(Theme.ink)
+        let shown = Array(apps.prefix(limit))
+        if !shown.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .lastTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(subtitle).font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.ink3)
+                        Text(title).font(Theme.display(22, .heavy)).foregroundStyle(Theme.ink)
+                    }
+                    Spacer()
+                    if let all, all.count > shown.count {
+                        NavigationLink { AppListView(title: title, apps: all) } label: {
+                            Text("عرض الكل").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
+                        }
+                    }
                 }
-                ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
-                    AppRow(app: a)
-                    if i < apps.count - 1 { Divider().padding(.leading, 74) }
+                .padding(.bottom, 2)
+                ForEach(Array(shown.enumerated()), id: \.element.id) { i, a in
+                    AppRow(app: a, rank: ranked ? i + 1 : nil)
+                    if i < shown.count - 1 { Divider().padding(.leading, ranked ? 98 : 68) }
                 }
             }
-            .padding(20)
-            .card(radius: 26)
+            .padding(18)
+            .card(radius: 24)
             .padding(.horizontal, 20)
         }
     }
@@ -212,115 +235,119 @@ struct BrowseView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                CatalogGate {
-                    let sh = model.shelves
-                    let pool = games ? model.apps(in: .games) : sh.nonGames
-                    let feat = games ? sh.featuredGames : sh.featuredApps
-                    VStack(alignment: .leading, spacing: 30) {
-                        Banners(apps: Array(feat.prefix(6)), tint: games ? Theme.games : Theme.accent)
-                        RowsSection(title: "الأحدث", subtitle: "آخر النسخ المضافة", apps: games ? sh.recentGames : sh.recentApps)
-                        RowsSection(title: games ? "ألعاب مميزة" : "الأكثر طلبًا", subtitle: "اختيار IPA Strong", apps: feat, ranked: true)
-                        if !games {
-                            VStack(alignment: .leading, spacing: 12) {
-                                SectionHeader(title: "الأقسام")
-                                VStack(spacing: 0) {
-                                    ForEach([AppCategory.social, .media, .tools, .education, .other]) { c in
-                                        let n = model.apps(in: c).count
-                                        if n > 0 {
-                                            NavigationLink(value: c) {
-                                                HStack(spacing: 14) {
-                                                    Image(systemName: c.symbol).font(.system(size: 16)).foregroundStyle(.white)
-                                                        .frame(width: 34, height: 34).background(c.tint, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                                    Text(c.title).font(.system(size: 16)).foregroundStyle(Theme.ink)
-                                                    Spacer()
-                                                    Text("\(n)").font(.system(size: 14)).foregroundStyle(Theme.ink3)
-                                                    Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink3)
-                                                }
-                                                .padding(.vertical, 11)
-                                            }
-                                            .buttonStyle(.plain)
-                                            Divider().padding(.leading, 48)
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 20)
+                VStack(alignment: .leading, spacing: 24) {
+                    PageHeader(title: games ? "الألعاب" : "التطبيقات", kicker: games ? "ألعاب بمميزات إضافية" : "نسخ بلس لتطبيقاتك")
+                    CatalogGate {
+                        let sh = model.shelves
+                        let pool = games ? model.apps(in: .games) : sh.nonGames
+                        let feat = games ? sh.featuredGames : sh.featuredApps
+                        let recent = games ? sh.recentGames : sh.recentApps
+                        VStack(spacing: 24) {
+                            FeaturedCarousel(apps: Array(feat.prefix(5)), tint: games ? Theme.games : Theme.accent)
+                            ListCard(title: "الأحدث", subtitle: "أُضيفت مؤخرًا", apps: recent, all: recent)
+                            ListCard(title: games ? "ألعاب مميزة" : "الأكثر طلبًا", subtitle: "اختيار المتجر", apps: feat, all: feat, ranked: true)
+                            if games {
+                                ListCard(title: "كل الألعاب", subtitle: "\(pool.count) لعبة", apps: Array(pool.prefix(5)), all: pool)
+                            } else {
+                                CategoriesCard()
                             }
-                        } else {
-                            RowsSection(title: "كل الألعاب", subtitle: "\(pool.count) لعبة", apps: Array(pool.prefix(30)))
                         }
                     }
-                    .padding(.vertical, 10)
                 }
+                .padding(.bottom, 30)
             }
             .background(Theme.paper.ignoresSafeArea())
             .refreshable { await model.refresh() }
-            .navigationTitle(games ? "الألعاب" : "التطبيقات")
-            .toolbar { ToolbarItem(placement: .primaryAction) { AccountButton() } }
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
             .navigationDestination(for: AppCategory.self) { CategoryView(category: $0) }
         }
     }
 }
 
-/// بانرات أفقية كبيرة
-struct Banners: View {
+/// شريط مميز بعرض الشاشة (صفحة صفحة) مع نقاط
+struct FeaturedCarousel: View {
     let apps: [CatalogApp]
     var tint: Color
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                ForEach(apps) { a in
-                    NavigationLink(value: a) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(a.category.title.uppercased()).font(.system(size: 11, weight: .bold)).foregroundStyle(tint)
-                                Text(a.name).font(Theme.display(20)).foregroundStyle(Theme.ink).lineLimit(1)
-                                Text(a.subtitle).font(.system(size: 14)).foregroundStyle(Theme.ink3).lineLimit(1)
-                            }
-                            ZStack {
-                                BlurredIcon(url: a.iconURL)
-                                AppIcon(url: a.iconURL, size: 84).shadow(color: .black.opacity(0.3), radius: 16, y: 10)
-                            }
-                            .frame(width: 320, height: 190)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        }
-                        .frame(width: 320)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 20)
-        }
-    }
-}
-
-/// أعمدة من 3 صفوف قابلة للسحب (مثل قوائم آب ستور)
-struct RowsSection: View {
-    let title: String
-    let subtitle: String
-    let apps: [CatalogApp]
-    var ranked = false
-    @State private var showAll = false
+    @State private var page = 0
 
     var body: some View {
         if !apps.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(title: title, subtitle: subtitle) { showAll = true }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHGrid(rows: Array(repeating: GridItem(.fixed(78), spacing: 0), count: 3), spacing: 18) {
-                        ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
-                            VStack(spacing: 0) {
-                                AppRow(app: a, rank: ranked ? i + 1 : nil, iconSize: 58)
-                                if i % 3 != 2 { Divider().padding(.leading, 70) }
-                            }
-                            .frame(width: UIScreen.main.bounds.width - 60, height: 78)
-                        }
+            VStack(spacing: 10) {
+                TabView(selection: $page) {
+                    ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
+                        NavigationLink(value: a) { slide(a) }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 20)
+                            .tag(i)
                     }
-                    .padding(.horizontal, 20)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: 250)
+                HStack(spacing: 6) {
+                    ForEach(apps.indices, id: \.self) { i in
+                        Capsule().fill(i == page ? Theme.ink : Theme.ink3.opacity(0.35))
+                            .frame(width: i == page ? 18 : 6, height: 6)
+                            .animation(.spring(response: 0.3), value: page)
+                    }
                 }
             }
-            .navigationDestination(isPresented: $showAll) { AppListView(title: title, apps: apps) }
         }
+    }
+
+    private func slide(_ a: CatalogApp) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            BlurredIcon(url: a.iconURL)
+            LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+            AppIcon(url: a.iconURL, size: 96)
+                .rotationEffect(.degrees(-6))
+                .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .offset(y: -34)
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(a.category.title).font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.75))
+                    Text(a.name).font(Theme.display(20, .heavy)).foregroundStyle(.white).lineLimit(1)
+                    Text(a.subtitle).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                GetButton(app: a)
+            }
+            .padding(16)
+        }
+        .frame(height: 250)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(tint.opacity(0.15), lineWidth: 1))
+    }
+}
+
+/// بطاقة الأقسام
+struct CategoriesCard: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("الأقسام").font(Theme.display(22, .heavy)).foregroundStyle(Theme.ink).padding(.bottom, 4)
+            let cats = [AppCategory.social, .media, .tools, .education, .other].filter { !model.apps(in: $0).isEmpty }
+            ForEach(Array(cats.enumerated()), id: \.element) { i, c in
+                NavigationLink(value: c) {
+                    HStack(spacing: 14) {
+                        Image(systemName: c.symbol).font(.system(size: 15)).foregroundStyle(.white)
+                            .frame(width: 34, height: 34).background(c.tint, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        Text(c.title).font(.system(size: 16, weight: .medium)).foregroundStyle(Theme.ink)
+                        Spacer()
+                        Text("\(model.apps(in: c).count)").font(.system(size: 14)).foregroundStyle(Theme.ink3)
+                        Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink3)
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if i < cats.count - 1 { Divider().padding(.leading, 48) }
+            }
+        }
+        .padding(18)
+        .card(radius: 24)
+        .padding(.horizontal, 20)
     }
 }
 
@@ -335,6 +362,7 @@ struct AppListView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.paper.ignoresSafeArea())
         .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -354,6 +382,7 @@ struct CategoryView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.paper.ignoresSafeArea())
         .navigationTitle(category.title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
