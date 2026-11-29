@@ -39,7 +39,7 @@ struct IPAStrongApp: App {
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
-    @State private var tab = 0
+    @State private var tab = UserDefaults.standard.integer(forKey: "startTab") // يُستخدم لالتقاط صور الشاشات
 
     var body: some View {
         TabView(selection: $tab) {
