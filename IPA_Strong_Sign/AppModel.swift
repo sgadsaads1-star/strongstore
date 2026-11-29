@@ -127,9 +127,9 @@ final class AppModel: ObservableObject {
             return (all, news, AppModel.buildShelves(all), parsed)
         }.value
         let failed = urls.count - built.3
-        if built.0.isEmpty { loadError = "ما كدرنا نحمّل السورس. تأكد من الاتصال وحاول مرة ثانية." }
+        if built.0.isEmpty { loadError = "تعذّر تحميل المصدر. تحقّق من الاتصال وأعد المحاولة." }
         else { catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date() }
-        if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من السورسات") }
+        if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من المصادر") }
         Task { await checkServer() }
     }
 
@@ -220,12 +220,12 @@ final class AppModel: ObservableObject {
             await MainActor.run {
                 guard info != nil, let added = try? self.addIPA(at: file, move: true, origin: "downloaded") else {
                     try? FileManager.default.removeItem(at: file)
-                    self.transfers.update(key) { $0.stage = .failed("الملف المنزّل مو IPA صالح") }
+                    self.transfers.update(key) { $0.stage = .failed("الملف الذي تم تنزيله ليس ملف IPA صالحًا") }
                     return
                 }
                 self.transfers.update(key) { $0.stage = .done; $0.progress = 1; $0.title = added.name }
-                Notifier.post(title: added.name, body: "اكتمل التنزيل وصار بالمكتبة")
-                self.flash("\(added.name) صار بالمكتبة")
+                Notifier.post(title: added.name, body: "اكتمل التنزيل وأُضيف إلى المكتبة")
+                self.flash("أُضيف \(added.name) إلى المكتبة")
                 Task { try? await Task.sleep(nanoseconds: 5_000_000_000); if self.transfers.job(key)?.stage == .done { self.transfers.dismiss(key) } }
                 _ = title
             }
@@ -292,7 +292,7 @@ final class AppModel: ObservableObject {
               let status = j["status"] as? String else { return }
         if let i = certificates.firstIndex(where: { $0.id == c.id }) {
             certificates[i].ocsp = status; certificates[i].checkedAt = Date(); save()
-            if status == "revoked" { flash("⚠️ الشهادة \(c.name) ملغية من Apple") }
+            if status == "revoked" { flash("⚠️ الشهادة \(c.name) ملغاة من Apple") }
         }
     }
 
@@ -306,7 +306,7 @@ final class AppModel: ObservableObject {
     /// يوقّع (ويستنسخ إذا clones > 0). كل نسخة مهمة منفصلة.
     func sign(key: String, title: String, icon: URL?, source: SignSource, bundleID: String, version: String,
               cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, localID: UUID? = nil, install: Bool? = nil) {
-        guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("Bundle ID ناقص لهذا التطبيق"); return }
+        guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("معرّف الحزمة غير متوفر لهذا التطبيق"); return }
         let doInstall = install ?? autoInstall
         var variants: [Variant] = []
         for n in 0...max(0, clones) {
@@ -325,7 +325,7 @@ final class AppModel: ObservableObject {
         // السيرفر الجديد يسوي التعديلات بنفسه. القديم: نعدّل على الجهاز.
         let onDevice = options.needsServerV2 && serverVersion < 2
         if onDevice && !IPAPatcher.canPatch(options) {
-            flash("حقن dylib/deb وتغيير الأيقونة تحتاج تحديث سيرفر التوقيع"); return
+            flash("حقن dylib/deb وتغيير الأيقونة غير متاحَين حاليًا"); return
         }
         for v in variants { afterSign[v.key] = (v.options.deleteAfter ? localID : nil, doInstall) }
 
@@ -406,7 +406,7 @@ final class AppModel: ObservableObject {
             if let id = after?.deleteLocal, let app = library.first(where: { $0.id == id }) { remove(app) }
             if after?.install ?? autoInstall, let install {
                 if UIApplication.shared.applicationState == .active { UIApplication.shared.open(install) }
-                else { Notifier.post(title: title, body: "تم التوقيع. اضغط هنا حتى تثبّته.", installURL: install) }
+                else { Notifier.post(title: title, body: "تم التوقيع. اضغط هنا للتثبيت.", installURL: install) }
             }
         case .failure(let e):
             transfers.update(key) { $0.stage = .failed(e.localizedDescription) }

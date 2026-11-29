@@ -42,9 +42,7 @@ struct SignSheet: View {
                     tools
                     project
                     advanced
-                    Text("التوقيع يصير على سيرفر IPA Strong بشهادتك، والملفات تنحذف من السيرفر فور ما يخلص.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.ink3).multilineTextAlignment(.center).padding(.horizontal)
-                        .padding(.bottom, 90)
+                    Color.clear.frame(height: 90)
                 }
                 .padding(.horizontal, 18).padding(.top, 8)
             }
@@ -62,7 +60,7 @@ struct SignSheet: View {
                 DocumentPicker(types: [.item], multiple: true) { urls in
                     let ok = urls.filter { ["dylib", "deb"].contains($0.pathExtension.lowercased()) }
                     o.injections += ok.compactMap { CertImporter.localCopy($0) ?? $0 }
-                    if ok.count < urls.count { model.flash("ملفات الحقن لازم تكون dylib أو deb") }
+                    if ok.count < urls.count { model.flash("يجب أن تكون ملفات الحقن dylib أو deb") }
                 }.ignoresSafeArea()
             }
             .onChange(of: photo) { item in loadIcon(item) }
@@ -93,7 +91,7 @@ struct SignSheet: View {
             .shadow(color: .black.opacity(0.15), radius: 12, y: 6)
             VStack(alignment: .leading, spacing: 3) {
                 Text(name.isEmpty ? origName : name).font(Theme.display(20)).lineLimit(2)
-                Text(isLocal ? "ملف من المكتبة" : "من السورس — السيرفر يسحبه مباشرةً").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+                Text(isLocal ? "ملف من المكتبة" : "من المتجر").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
             }
             Spacer()
         }
@@ -165,7 +163,7 @@ struct SignSheet: View {
                     Button { addCert = true } label: { Label("إضافة شهادة", systemImage: "plus") }
                 } label: {
                     if let c = cert { CertSummary(cert: c).padding(.vertical, 10) }
-                    else { Text("اختار شهادة").padding(.vertical, 12) }
+                    else { Text("اختر شهادة").padding(.vertical, 12) }
                 }
                 .buttonStyle(.plain)
             }
@@ -197,13 +195,13 @@ struct SignSheet: View {
             }
             if !o.injections.isEmpty {
                 Divider()
-                toggle("حقن ضعيف (weak)", "إذا الملف ما يشتغل، التطبيق يفتح عادي بدون ما يطفي", $o.weak)
+                toggle("حقن ضعيف (weak)", "يعمل التطبيق حتى لو تعذّر تحميل الملف", $o.weak)
             }
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("تغيير الأيقونة").font(.system(size: 15, weight: .semibold))
-                    Text("اختار صورة من الصور").font(.system(size: 12)).foregroundStyle(Theme.ink3)
+                    Text("اختر صورة").font(.system(size: 12)).foregroundStyle(Theme.ink3)
                 }
                 Spacer()
                 if iconPreview != nil {
@@ -223,11 +221,11 @@ struct SignSheet: View {
         Box(title: "إعدادات المشروع", symbol: "slider.horizontal.3", tint: Theme.games) {
             toggle("تفعيل مشاركة الملفات", "الوصول لملفات التطبيق من تطبيق الملفات", $o.enableDocs)
             Divider()
-            toggle("إزالة الإضافات", "حذف PlugIns (الودجت والإشعارات المخصصة). يحل مشاكل تثبيت كثيرة", $o.rmExtensions)
+            toggle("إزالة الإضافات", "حذف PlugIns (الأدوات والإشعارات المخصصة)", $o.rmExtensions)
             Divider()
             toggle("إزالة تطبيق الساعة", "حذف تطبيق Apple Watch لتقليل أخطاء التثبيت", $o.rmWatch)
             Divider()
-            toggle("إزالة قيود الأجهزة", "حذف UISupportedDevices حتى يتثبت على أجهزة أكثر", $o.rmUISD)
+            toggle("إزالة قيود الأجهزة", "حذف UISupportedDevices لدعم أجهزة أكثر", $o.rmUISD)
             Divider()
             toggle("إزالة ملف التضمين", "عدم وضع ملف البروفايل داخل التطبيق الموقّع", $o.rmProvision)
             Divider()
@@ -259,7 +257,7 @@ struct SignSheet: View {
         let blocked = cert == nil || cert?.isUsable == false
         VStack(spacing: 6) {
             if let c = cert, !c.isUsable {
-                Text(c.isRevoked ? "الشهادة ملغية من Apple. اختار شهادة ثانية." : "الشهادة منتهية. اختار شهادة ثانية.")
+                Text(c.isRevoked ? "الشهادة ملغاة من Apple. اختر شهادة أخرى." : "الشهادة منتهية. اختر شهادة أخرى.")
                     .font(.system(size: 12.5)).foregroundStyle(Theme.danger)
             }
             Button(action: start) {
@@ -365,7 +363,7 @@ struct CertSummary: View {
             }
         }
     }
-    private var statusText: String { cert.isExpired ? "منتهية" : cert.isRevoked ? "ملغية" : cert.ocsp == "valid" ? "Valid" : "لم تُفحص" }
+    private var statusText: String { cert.isExpired ? "منتهية" : cert.isRevoked ? "ملغاة" : cert.ocsp == "valid" ? "Valid" : "لم تُفحص" }
     private var statusIcon: String { cert.isUsable ? (cert.ocsp == "valid" ? "checkmark.circle" : "questionmark.circle") : "xmark.octagon" }
     private var statusColor: Color { cert.isUsable ? (cert.ocsp == "valid" ? Theme.ok : Theme.gold) : Theme.danger }
     private func badge(_ t: String, _ s: String, _ c: Color) -> some View {

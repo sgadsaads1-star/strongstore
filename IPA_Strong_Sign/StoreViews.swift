@@ -10,7 +10,7 @@ struct CatalogGate<Content: View>: View {
             VStack(spacing: 16) {
                 if model.loading || model.loadError == nil {
                     ProgressView().controlSize(.large).tint(Theme.ink)
-                    Text("نجهّز المكتبة…").foregroundStyle(Theme.ink3)
+                    Text("جارٍ تحميل المكتبة…").foregroundStyle(Theme.ink3)
                 } else {
                     EmptyState(symbol: "wifi.exclamationmark", title: "تعذّر التحميل", message: model.loadError ?? "")
                     Button("إعادة المحاولة") { Task { await model.refresh() } }.buttonStyle(InkButtonStyle()).frame(width: 200)
@@ -52,8 +52,8 @@ struct TodayView: View {
                         let sh = model.shelves
                         VStack(spacing: 26) {
                             if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
-                            ListCard(title: "أحدث التحديثات", subtitle: "نسخ نزلت هسه", apps: sh.recentAll)
-                            if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات ما تلكاها بالأصلية.", tint: Theme.games) }
+                            ListCard(title: "أحدث التحديثات", subtitle: "أُضيفت مؤخرًا", apps: sh.recentAll)
+                            if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games) }
                             ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst().prefix(4)))
                             if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
                             BrandCard()
@@ -187,8 +187,8 @@ struct BrandCard: View {
                     Text(Owner.handle).font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
                 }
             }
-            Text("جاهز تشترك؟").font(Theme.display(28, .heavy)).foregroundStyle(.white)
-            Text("شهادة سنوية بضمان لحد 10 أشهر، والمكتبة كلها بين إيدك.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
+            Text("جاهز للاشتراك؟").font(Theme.display(28, .heavy)).foregroundStyle(.white)
+            Text("شهادة سنوية بضمان يصل إلى 10 أشهر، والمكتبة كاملة بين يديك.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
             Link(destination: URL(string: "https://t.me/ipastrong")!) {
                 Label("قناة المتجر", systemImage: "paperplane.fill")
                     .font(.system(size: 15, weight: .bold, design: .rounded)).foregroundStyle(Color(hex: 0x0B1118))
@@ -538,7 +538,7 @@ struct SearchView: View {
                             }
                             .padding(.horizontal, 20)
                             CatalogGate {
-                                ListCard(title: "جرّب هذي", subtitle: "مختارات", apps: model.shelves.suggestions)
+                                ListCard(title: "جرّب هذه", subtitle: "مختارات", apps: model.shelves.suggestions)
                             }
                         }
                         .padding(.vertical, 10)
@@ -546,7 +546,7 @@ struct SearchView: View {
                 } else {
                     let results = model.search(query)
                     if results.isEmpty {
-                        EmptyState(symbol: "magnifyingglass", title: "ما لكينا نتائج", message: "جرّب اسم ثاني، بالعربي أو بالإنكليزي.")
+                        EmptyState(symbol: "magnifyingglass", title: "لا توجد نتائج", message: "جرّب اسمًا آخر بالعربية أو الإنجليزية.")
                             .frame(maxHeight: .infinity)
                     } else {
                         List {

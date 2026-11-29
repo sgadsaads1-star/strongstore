@@ -97,8 +97,6 @@ struct GetButton: View {
             if let u = app.downloadURL { Button("تنزيل للمكتبة فقط") { model.download(u, title: app.name, icon: app.iconURL, key: app.id + "-dl") } }
             Button("خيارات متقدمة…") { advanced = true }
             Button("إلغاء", role: .cancel) {}
-        } message: {
-            Text("التثبيت المكرر يغيّر معرّف Bundle بإضافة حرفين أو رقمين عشوائيين حتى تنثبت النسخة جنب الأصلية.")
         }
         .sheet(isPresented: $advanced) { SignSheet(target: .catalog(app)).environmentObject(model).environmentObject(transfers) }
         .sheet(isPresented: $addCert) { AddCertificateSheet().environmentObject(model) }

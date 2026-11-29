@@ -19,10 +19,10 @@ struct Job: Identifiable, Equatable {
         switch stage {
         case .waiting: return "بالانتظار…"
         case .downloading: return "جارٍ التنزيل \(Int(progress * 100))٪"
-        case .preparing: return "جارٍ تجهيز التطبيق على الجهاز…"
-        case .uploading: return "جارٍ الرفع للسيرفر \(Int(progress * 100))٪"
+        case .preparing: return "جارٍ تجهيز التطبيق…"
+        case .uploading: return "جارٍ التجهيز \(Int(progress * 100))٪"
         case .signing: return "جارٍ التوقيع…"
-        case .done: return installURL == nil ? "صار بالمكتبة" : "تم التوقيع — جاهز للتثبيت"
+        case .done: return installURL == nil ? "أُضيف إلى المكتبة" : "تم التوقيع — جاهز للتثبيت"
         case .failed(let m): return m
         }
     }
@@ -157,7 +157,7 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let meta = Self.meta(downloadTask) else { return }
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            DispatchQueue.main.async { self.update(meta.key) { $0.stage = .failed("السيرفر رجّع خطأ \(http.statusCode)") } }
+            DispatchQueue.main.async { self.update(meta.key) { $0.stage = .failed("حدث خطأ في التنزيل (\(http.statusCode))") } }
             return
         }
         // لازم ننقل الملف قبل ما ترجع هذي الدالة، وإلا النظام يحذفه
@@ -190,7 +190,7 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         if let body = meta.body { try? FileManager.default.removeItem(atPath: body) }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
-            let msg = (error as NSError).code == NSURLErrorTimedOut ? "انتهت المهلة. السيرفر بطيء أو الاتصال ضعيف." : "فشل الاتصال: \(error.localizedDescription)"
+            let msg = (error as NSError).code == NSURLErrorTimedOut ? "انتهت مهلة الاتصال. أعد المحاولة." : "فشل الاتصال: \(error.localizedDescription)"
             DispatchQueue.main.async {
                 self.update(meta.key) { $0.stage = .failed(msg) }
                 Notifier.post(title: meta.title, body: msg)

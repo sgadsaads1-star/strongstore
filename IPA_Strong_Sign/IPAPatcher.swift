@@ -13,11 +13,11 @@ enum IPAPatcher {
         let work = fm.temporaryDirectory.appendingPathComponent("patch-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: work) }
-        do { try fm.unzipItem(at: src, to: work) } catch { throw AppError.message("تعذّر فتح ملف IPA للتعديل.") }
+        do { try fm.unzipItem(at: src, to: work) } catch { throw AppError.message("تعذّر فتح ملف IPA.") }
 
         let payload = work.appendingPathComponent("Payload", isDirectory: true)
         guard let appName = try? fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
-            throw AppError.message("ملف IPA ما بيه تطبيق.")
+            throw AppError.message("لا يحتوي ملف IPA على تطبيق.")
         }
         let app = payload.appendingPathComponent(appName, isDirectory: true)
 
@@ -55,7 +55,7 @@ enum IPAPatcher {
         try? fm.createDirectory(at: outDir, withIntermediateDirectories: true)
         let out = outDir.appendingPathComponent(UUID().uuidString + ".ipa")
         do { try fm.zipItem(at: payload, to: out, shouldKeepParent: true, compressionMethod: .deflate) }
-        catch { throw AppError.message("تعذّر تجهيز الملف بعد التعديل.") }
+        catch { throw AppError.message("تعذّر تجهيز الملف.") }
         return out
     }
 

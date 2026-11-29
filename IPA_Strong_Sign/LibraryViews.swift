@@ -85,13 +85,13 @@ struct LibraryView: View {
     // التطبيقات
     @ViewBuilder private var appsList: some View {
         if model.library.isEmpty {
-            EmptyState(symbol: "shippingbox", title: "المكتبة فارغة", message: "استورد ملف IPA من الملفات، أو اضغط \"احصل\" على أي تطبيق بالمتجر ونزّله للمكتبة.")
+            EmptyState(symbol: "shippingbox", title: "المكتبة فارغة", message: "استورد ملف IPA من الملفات، أو نزّل أي تطبيق من المتجر.")
         } else {
             let items = model.library.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
             VStack(spacing: 0) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(Theme.ink3)
-                    TextField("ابحث بالمكتبة", text: $filter)
+                    TextField("ابحث في المكتبة", text: $filter)
                 }
                 .padding(12).background(Theme.paper2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.bottom, 8)
@@ -118,7 +118,7 @@ struct LibraryView: View {
                     }
                     Divider().padding(.leading, 68)
                 }
-                Text("اضغط مطوّلًا على أي تطبيق للمشاركة أو الحذف · \(model.library.count) تطبيق · \(Format.size(model.librarySize))")
+                Text("\(model.library.count) تطبيق · \(Format.size(model.librarySize))")
                     .font(.system(size: 12)).foregroundStyle(Theme.ink3).padding(.top, 10)
             }
             .padding(16).card().padding(.horizontal, 20)
@@ -129,7 +129,7 @@ struct LibraryView: View {
     @ViewBuilder private var certsList: some View {
         if model.certificates.isEmpty {
             VStack(spacing: 14) {
-                EmptyState(symbol: "checkmark.seal", title: "ما عندك شهادة", message: "أضف ملف p12 وملف mobileprovision وكلمة المرور حتى تگدر توقّع التطبيقات.")
+                EmptyState(symbol: "checkmark.seal", title: "لا توجد شهادة", message: "أضف ملف p12 وملف mobileprovision وكلمة المرور لتوقيع التطبيقات.")
                 Button("إضافة شهادة") { addCert = true }.buttonStyle(InkButtonStyle()).padding(.horizontal, 40)
             }
         } else {
@@ -148,15 +148,13 @@ struct JobsList: View {
     @EnvironmentObject var transfers: TransferCenter
     var body: some View {
         if transfers.jobs.isEmpty {
-            EmptyState(symbol: "clock.arrow.circlepath", title: "ماكو عمليات", message: "التنزيلات والتوقيعات تظهر هنا.")
+            EmptyState(symbol: "clock.arrow.circlepath", title: "لا توجد عمليات", message: "تظهر التنزيلات وعمليات التوقيع هنا.")
         } else {
             VStack(spacing: 10) {
                 ForEach(transfers.jobs) { JobBanner(job: $0) }
                 if transfers.jobs.contains(where: { !$0.isRunning }) {
                     Button("مسح المنتهية") { withAnimation { transfers.clearFinished() } }.font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
                 }
-                Text("التنزيل والتوقيع يكملون حتى لو طلعت من التطبيق، ويوصلك إشعار لما يخلصون.")
-                    .font(.system(size: 12)).foregroundStyle(Theme.ink3).multilineTextAlignment(.center)
             }
             .padding(.horizontal, 20)
         }
@@ -187,7 +185,7 @@ struct CertificateCard: View {
             HStack(spacing: 8) {
                 badge(statusText, cert.isUsable ? (cert.ocsp == "valid" ? Theme.ok : Theme.gold) : Theme.danger, cert.isUsable ? "checkmark.circle" : "xmark.octagon")
                 badge(cert.daysLeft.map { "\($0) يومًا" } ?? "—", cert.isExpired ? Theme.danger : Theme.ok, "clock")
-                badge(cert.allDevices ? "كل الأجهزة" : "\(cert.devices) جهاز", Theme.ink2, "iphone")
+                badge(cert.allDevices ? "كل الأجهزة" : "\(cert.devices) أجهزة", Theme.ink2, "iphone")
             }
             HStack(spacing: 16) {
                 Button {
@@ -214,7 +212,7 @@ struct CertificateCard: View {
         }
     }
 
-    private var statusText: String { cert.isExpired ? "منتهية" : cert.isRevoked ? "ملغية" : cert.ocsp == "valid" ? "Valid" : "لم تُفحص" }
+    private var statusText: String { cert.isExpired ? "منتهية" : cert.isRevoked ? "ملغاة" : cert.ocsp == "valid" ? "Valid" : "لم تُفحص" }
     private func badge(_ t: String, _ c: Color, _ s: String) -> some View {
         Label(t, systemImage: s).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(c).lineLimit(1)
             .frame(maxWidth: .infinity).padding(.vertical, 8)
@@ -246,7 +244,7 @@ struct AddCertificateSheet: View {
                                 .frame(width: 46, height: 46).background(Theme.accent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("اختيار ملفات الشهادة").font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.ink)
-                                Text("اختار ملف p12 و mobileprovision سوا، أو ملف zip مالت الشهادة").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+                                Text("اختر ملفَي p12 و mobileprovision معًا، أو ملف zip الخاص بالشهادة").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
                             }
                         }
                         .padding(.vertical, 6)
@@ -264,9 +262,7 @@ struct AddCertificateSheet: View {
                         Button { showPassword.toggle() } label: { Image(systemName: showPassword ? "eye.slash" : "eye").foregroundStyle(Theme.ink3) }
                             .buttonStyle(.plain)
                     }
-                } header: { Text("الملفات") } footer: {
-                    Text("الملفات تنحفظ داخل التطبيق فقط، وكلمة المرور بالـKeychain. إذا الشهادة بدون كلمة مرور خلّي الحقل فارغ.")
-                }
+                } header: { Text("الملفات") }
                 if let note { Section { Label(note, systemImage: "info.circle.fill").foregroundStyle(Theme.accent) } }
                 if let error { Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger) } }
                 Section {
@@ -300,13 +296,13 @@ struct AddCertificateSheet: View {
     private func take(_ urls: [URL]) {
         error = nil
         CertImporter.collect(urls, into: &files)
-        if let pw = files.password, password.isEmpty { password = pw; note = "لكينا كلمة المرور داخل الملفات وعبّيناها تلقائيًا." }
+        if let pw = files.password, password.isEmpty { password = pw; note = "عُثر على كلمة المرور وأُدخلت تلقائيًا." }
         var missing: [String] = []
         if files.p12 == nil { missing.append("p12") }
         if files.profile == nil { missing.append("mobileprovision") }
-        if !missing.isEmpty { note = "باقي تختار ملف: " + missing.joined(separator: " و ") }
-        else if files.password == nil { note = "تمام، الملفين جاهزين. اكتب كلمة المرور واحفظ." }
-        if !files.skipped.isEmpty { error = "ملفات مو مدعومة: " + files.skipped.joined(separator: "، ") ; files.skipped = [] }
+        if !missing.isEmpty { note = "بقي اختيار ملف: " + missing.joined(separator: " و ") }
+        else if files.password == nil { note = "الملفان جاهزان. أدخل كلمة المرور ثم احفظ." }
+        if !files.skipped.isEmpty { error = "ملفات غير مدعومة: " + files.skipped.joined(separator: "، ") ; files.skipped = [] }
     }
 
     private func status(_ title: String, _ url: URL?) -> some View {
@@ -315,7 +311,7 @@ struct AddCertificateSheet: View {
                 .foregroundStyle(url == nil ? Theme.ink3 : Theme.ok).font(.system(size: 20))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).foregroundStyle(Theme.ink)
-                Text(url?.lastPathComponent ?? "ما مختار").font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1).truncationMode(.middle)
+                Text(url?.lastPathComponent ?? "لم يُختر").font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1).truncationMode(.middle)
             }
         }
     }
@@ -335,7 +331,7 @@ struct AddURLSheet: View {
                     TextField("https://example.com/app.ipa", text: $link)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button("لصق من الحافظة") { link = UIPasteboard.general.string ?? link }
-                } footer: { Text("رابط مباشر لملف IPA. التنزيل يكمل بالخلفية وتلكاه بالمكتبة.") }
+                }
                 Section {
                     Button {
                         guard let u = URL.httpURL(link) else { model.flash("الرابط غير صالح"); return }
@@ -367,7 +363,7 @@ struct SettingsView: View {
 
     private func addSource(_ raw: String) {
         let s = raw.trimmingCharacters(in: .whitespaces)
-        guard URL.httpURL(s) != nil, !model.allSources.contains(s) else { if !s.isEmpty { model.flash("المصدر موجود أو الرابط غير صالح") }; return }
+        guard URL.httpURL(s) != nil, !model.allSources.contains(s) else { if !s.isEmpty { model.flash("المصدر مضاف مسبقًا أو الرابط غير صالح") }; return }
         model.sources.append(s); newSource = ""
         model.flash("تمت إضافة المصدر")
         Task { await model.refresh() }
@@ -389,7 +385,7 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 6)
-                    Link(destination: Owner.telegram) { Label("تواصل ويا المطوّر \(Owner.handle)", systemImage: "paperplane.fill") }
+                    Link(destination: Owner.telegram) { Label("تواصل مع المطوّر \(Owner.handle)", systemImage: "paperplane.fill") }
                 }
 
                 Section {
@@ -410,22 +406,22 @@ struct SettingsView: View {
                     }
                     .onDelete { idx in model.sources.remove(atOffsets: idx); Task { await model.refresh() } }
                     HStack {
-                        TextField("رابط سورس (AltStore / ESign JSON)", text: $newSource).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        TextField("رابط مصدر (AltStore / ESign JSON)", text: $newSource).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         Button("إضافة") { addSource(newSource) }.disabled(URL.httpURL(newSource) == nil)
                     }
-                    NavigationLink { SourcesDirectory(add: addSource) } label: { Label("اكتشف مصادر", systemImage: "sparkle.magnifyingglass") }
+                    NavigationLink { SourcesDirectory(add: addSource) } label: { Label("اكتشف المصادر", systemImage: "sparkle.magnifyingglass") }
                     Button { Task { await model.refresh() } } label: {
                         HStack { Text("تحديث المصادر"); Spacer(); if model.loading { ProgressView() } else if let d = model.lastUpdated { Text(Format.ago(d)).foregroundStyle(Theme.ink3) } }
                     }
-                } header: { Text("المصادر") } footer: { Text("اسحب على أي مصدر أضفته لليسار حتى تحذفه.") }
+                } header: { Text("المصادر") }
 
                 Section {
                     HStack {
-                        Text("سيرفر التوقيع")
+                        Text("خدمة التوقيع")
                         Spacer()
                         if checking { ProgressView() }
                         else if let s = model.serverOnline {
-                            Label(s ? (model.serverVersion >= 2 ? "متصل" : "متصل (يحتاج تحديث)") : "غير متصل", systemImage: s ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            Label(s ? (model.serverVersion >= 2 ? "متصل" : "متصل") : "غير متصل", systemImage: s ? "checkmark.circle.fill" : "xmark.circle.fill")
                                 .foregroundStyle(s ? (model.serverVersion >= 2 ? Theme.ok : Theme.gold) : Theme.danger)
                         }
                     }
@@ -434,8 +430,8 @@ struct SettingsView: View {
                         Text("بدون").tag(UUID?.none)
                         ForEach(model.certificates) { Text($0.name).tag(UUID?.some($0.id)) }
                     }
-                    Toggle("فتح التثبيت تلقائيًا بعد التوقيع", isOn: $model.autoInstall)
-                } header: { Text("التوقيع") } footer: { Text("أول طلب ممكن يتأخر شوية إذا السيرفر جان نايم.") }
+                    Toggle("التثبيت تلقائيًا بعد التوقيع", isOn: $model.autoInstall)
+                } header: { Text("التوقيع") }
 
                 Section("المظهر") {
                     Picker("المظهر", selection: $appearance) {
@@ -451,7 +447,7 @@ struct SettingsView: View {
                 }
 
                 Section("حول") {
-                    Link(destination: Owner.channel) { Label("قناة المتجر على تيليگرام", systemImage: "paperplane.fill") }
+                    Link(destination: Owner.channel) { Label("قناة المتجر على تيليجرام", systemImage: "paperplane.fill") }
                     Link(destination: Owner.telegram) { Label("المطوّر \(Owner.handle)", systemImage: "person.crop.circle") }
                     Link(destination: URL(string: "https://ipastrong.pages.dev")!) { Label("موقع IPA Strong", systemImage: "globe") }
                     Link(destination: URL(string: "https://ipastrong.pages.dev/terms/")!) { Label("الشروط والأحكام", systemImage: "doc.text") }
@@ -492,12 +488,10 @@ struct SourcesDirectory: View {
                         }
                     }
                 }
-            } footer: {
-                Text("مصادر عامة معروفة بمجتمع AltStore و SideStore و Feather. ممكن بعضها يتوقف أو يتغير، والتطبيق يتجاهل اللي ما يفتح.")
             }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.paper.ignoresSafeArea())
-        .navigationTitle("اكتشف مصادر")
+        .navigationTitle("اكتشف المصادر")
     }
 }

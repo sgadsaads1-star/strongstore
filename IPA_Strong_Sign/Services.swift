@@ -20,7 +20,7 @@ struct IPAInfo {
 enum IPAReader {
     static func read(_ url: URL) throws -> IPAInfo {
         let archive: Archive
-        do { archive = try Archive(url: url, accessMode: .read) } catch { throw AppError.message("الملف مو IPA صالح.") }
+        do { archive = try Archive(url: url, accessMode: .read) } catch { throw AppError.message("الملف ليس ملف IPA صالحًا.") }
 
         var plistEntry: Entry?
         var entries: [Entry] = []
@@ -29,7 +29,7 @@ enum IPAReader {
             let parts = e.path.split(separator: "/")
             if plistEntry == nil, parts.count == 3, parts[0] == "Payload", parts[1].hasSuffix(".app"), parts[2] == "Info.plist" { plistEntry = e }
         }
-        guard let plistEntry else { throw AppError.message("ما لكينا Info.plist داخل الملف.") }
+        guard let plistEntry else { throw AppError.message("لم يُعثر على Info.plist داخل الملف.") }
 
         var data = Data()
         _ = try archive.extract(plistEntry) { data.append($0) }
@@ -110,7 +110,7 @@ enum P12Validator {
         let status = SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: password] as CFDictionary, &items)
         switch status {
         case errSecSuccess: return
-        case errSecAuthFailed: throw AppError.message("كلمة مرور ملف p12 غلط.")
+        case errSecAuthFailed: throw AppError.message("كلمة مرور ملف p12 غير صحيحة.")
         default: throw AppError.message("ملف p12 غير صالح (رمز \(status)).")
         }
     }
@@ -235,25 +235,25 @@ enum Signer {
 
     static func reason(_ code: String) -> String {
         switch code {
-        case "missing_files": return "ملفات الشهادة ناقصة."
-        case "missing_bundle_id": return "Bundle ID ناقص."
+        case "missing_files": return "ملفات الشهادة غير مكتملة."
+        case "missing_bundle_id": return "معرّف الحزمة غير متوفر."
         case "bad_ipa_url": return "رابط التطبيق غير مقبول."
-        case "ipa_fetch_failed": return "السيرفر ما كدر ينزّل التطبيق من الرابط."
+        case "ipa_fetch_failed": return "تعذّر تنزيل التطبيق من الرابط."
         case "file_too_large": return "حجم الملف أكبر من المسموح."
-        case "not_an_ipa": return "الملف مو IPA."
-        case "sign_failed": return "فشل التوقيع. تأكد من الشهادة وكلمة المرور."
-        case "bad_bundle_id": return "المعرّف الجديد غير صالح (حروف إنكليزية وأرقام ونقاط فقط)."
+        case "not_an_ipa": return "الملف ليس ملف IPA."
+        case "sign_failed": return "فشل التوقيع. تحقّق من الشهادة وكلمة المرور."
+        case "bad_bundle_id": return "المعرّف الجديد غير صالح (أحرف إنجليزية وأرقام ونقاط فقط)."
         case "bad_name": return "الاسم الجديد طويل أو غير صالح."
         case "bad_version": return "الإصدار الجديد غير صالح."
         case "bad_min_os": return "إصدار iOS الأدنى غير صالح."
         case "bad_deb": return "تعذّر فك ملف deb."
-        case "bad_inject_file": return "ملف الحقن لازم يكون dylib أو deb."
-        default: return "خطأ بالسيرفر (\(code))."
+        case "bad_inject_file": return "يجب أن يكون ملف الحقن dylib أو deb."
+        default: return "حدث خطأ (\(code))."
         }
     }
 
     static func request(server: String, path: String, boundary: String) throws -> URLRequest {
-        guard let base = URL(string: server), base.scheme == "https" else { throw AppError.message("سيرفر التوقيع غير متوفر.") }
+        guard let base = URL(string: server), base.scheme == "https" else { throw AppError.message("خدمة التوقيع غير متاحة.") }
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = "POST"
         req.timeoutInterval = 900
@@ -265,7 +265,7 @@ enum Signer {
     static func parse(_ data: Data, status: Int) -> Result<URL, AppError> {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if status == 200, json?["ok"] as? Bool == true, let s = json?["manifestURL"] as? String, let u = URL(string: s) { return .success(u) }
-        if status == 0 || (status >= 500 && json == nil) { return .failure(.message("السيرفر ما رد. ممكن جان نايم، حاول مرة ثانية بعد دقيقة.")) }
+        if status == 0 || (status >= 500 && json == nil) { return .failure(.message("تعذّر الاتصال بخدمة التوقيع. أعد المحاولة بعد قليل.")) }
         return .failure(.message(reason((json?["reason"] as? String) ?? "http_\(status)")))
     }
 
