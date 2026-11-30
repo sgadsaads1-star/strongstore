@@ -69,6 +69,7 @@ final class AppModel: ObservableObject {
         cleanupSignedFiles()
         loadJournalAndResume()
         importBundledCertificate()
+        LiveDownloads.shared.start()
     }
 
     // MARK: حفظ

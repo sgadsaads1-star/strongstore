@@ -21,15 +21,20 @@ targets:
   IPA_Strong_Sign:
     type: application
     platform: iOS
-    sources: [IPA_Strong_Sign]
+    sources: [IPA_Strong_Sign, Shared]
     dependencies:
+      - target: StrongStoreLiveActivity
       - package: ZIPFoundation
       - package: Zsign
         product: Zsign
     info:
       path: IPA_Strong_Sign/Info.plist
       properties:
-        UIBackgroundModes: [fetch]
+        # audio: يبقي التطبيق شغال بالخلفية وقت التنزيل/التوقيع (صوت صامت)
+        UIBackgroundModes: [fetch, audio]
+        # شريط التنزيل بالجزيرة الديناميكية وشاشة القفل
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         # للفحص المحلي على 127.0.0.1 فقط
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -64,3 +69,22 @@ targets:
         INFOPLIST_KEY_UIFileSharingEnabled: 'YES'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+  # شريط التنزيل (Live Activity) — الجزيرة الديناميكية وشاشة القفل
+  StrongStoreLiveActivity:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: '16.2'
+    sources: [LiveActivity, Shared]
+    info:
+      path: LiveActivity/Info.plist
+      properties:
+        CFBundleDisplayName: StrongStore
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipastrong.sign.LiveActivity
+        PRODUCT_NAME: StrongStoreLiveActivity
+        GENERATE_INFOPLIST_FILE: 'YES'
+        SKIP_INSTALL: 'YES'
