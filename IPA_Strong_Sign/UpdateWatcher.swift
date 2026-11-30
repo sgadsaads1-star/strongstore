@@ -45,7 +45,8 @@ enum UpdateWatcher {
     struct Entry { let bundleID: String; let name: String; let version: String }
 
     /// يقارن القائمة الجديدة بالسابقة ويرسل الإشعارات. أول مرة يحفظ بس.
-    static func compare(_ entries: [Entry]) {
+    @discardableResult
+    static func compare(_ entries: [Entry]) -> (added: Int, updated: Int, first: Bool) {
         let d = UserDefaults.standard
         var current: [String: String] = [:]
         var names: [String: String] = [:]
@@ -56,7 +57,7 @@ enum UpdateWatcher {
             current[k] = e.version; names[k] = e.name
         }
         defer { d.set(current, forKey: snapshotKey) }
-        guard let previous = d.dictionary(forKey: snapshotKey) as? [String: String], !previous.isEmpty else { return }
+        guard let previous = d.dictionary(forKey: snapshotKey) as? [String: String], !previous.isEmpty else { return (0, 0, true) }
 
         let mine = Set(d.stringArray(forKey: myAppsKey) ?? [])
         var added: [String] = []
@@ -87,6 +88,20 @@ enum UpdateWatcher {
                      body: sample.isEmpty ? "افتح المتجر لعرض التحديثات." : sample.joined(separator: "، ") + (others > 3 ? " وغيرها." : "."))
             }
         }
+        return (added.count, updated.count, false)
+    }
+
+    /// إشعار تجريبي بعد ثانيتين
+    static func sendTest() {
+        let c = UNMutableNotificationContent()
+        c.title = "StrongStore"; c.body = "الإشعارات تعمل ✅ ستصلك التطبيقات الجديدة والتحديثات هنا."; c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "test-\(UUID().uuidString)", content: c,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)))
+    }
+
+    /// حالة إذن الإشعارات
+    static func authorization() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
     private static func post(id: String, title: String, body: String) {

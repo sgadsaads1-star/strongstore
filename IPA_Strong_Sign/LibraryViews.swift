@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 import UniformTypeIdentifiers
 
 extension UTType {
@@ -362,6 +363,14 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = Appearance.system.rawValue
     @State private var notifyNew = UpdateWatcher.notifyNew
     @State private var notifyUpd = UpdateWatcher.notifyUpdates
+    @State private var auth: UNAuthorizationStatus = .notDetermined
+    private var authText: String {
+        switch auth {
+        case .authorized, .provisional, .ephemeral: return "مسموحة"
+        case .denied: return "مرفوضة"
+        default: return "لم تُطلب بعد"
+        }
+    }
 
     private func addSource(_ raw: String) {
         let s = raw.trimmingCharacters(in: .whitespaces)
@@ -435,10 +444,38 @@ struct SettingsView: View {
                     Toggle("التثبيت تلقائيًا بعد التوقيع", isOn: $model.autoInstall)
                 } header: { Text("التوقيع") }
 
-                Section("الإشعارات") {
+                Section {
+                    HStack {
+                        Text("حالة الإشعارات")
+                        Spacer()
+                        Text(authText).foregroundStyle(auth == .denied ? Theme.danger : (auth == .authorized || auth == .provisional ? Theme.ok : Theme.ink3))
+                    }
+                    if auth == .denied {
+                        Button("فتح إعدادات الآيفون للسماح بالإشعارات") {
+                            if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+                        }
+                    } else if auth == .notDetermined {
+                        Button("السماح بالإشعارات") {
+                            Task {
+                                _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+                                auth = await UpdateWatcher.authorization()
+                            }
+                        }
+                    }
+
                     Toggle("التطبيقات الجديدة", isOn: Binding(get: { notifyNew }, set: { notifyNew = $0; UpdateWatcher.notifyNew = $0; if $0 { Notifier.requestPermission() } }))
                     Toggle("تحديثات التطبيقات", isOn: Binding(get: { notifyUpd }, set: { notifyUpd = $0; UpdateWatcher.notifyUpdates = $0; if $0 { Notifier.requestPermission() } }))
-                }
+                    Button("إرسال إشعار تجريبي") { UpdateWatcher.sendTest(); model.flash("سيصلك إشعار خلال ثانيتين") }
+                    Button {
+                        Task {
+                            await model.refresh()
+                            if let r = model.lastCheck {
+                                model.flash(r.first ? "تم حفظ القائمة الحالية. ستصلك الإشعارات عند إضافة جديد." :
+                                            (r.added + r.updated == 0 ? "لا توجد تطبيقات أو تحديثات جديدة الآن" : "جديد: \(r.added) تطبيق، \(r.updated) تحديث"))
+                            }
+                        }
+                    } label: { HStack { Text("التحقق من التحديثات الآن"); Spacer(); if model.loading { ProgressView() } } }
+                } header: { Text("الإشعارات") }
 
                 Section("المظهر") {
                     Picker("المظهر", selection: $appearance) {
@@ -463,6 +500,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.paper.ignoresSafeArea())
             .navigationTitle("الإعدادات")
+            .task { auth = await UpdateWatcher.authorization() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { dismiss() }.fontWeight(.bold) } }
             .confirmationDialog("حذف كل تطبيقات المكتبة؟", isPresented: $confirmClear, titleVisibility: .visible) {

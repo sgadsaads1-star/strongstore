@@ -41,6 +41,8 @@ final class AppModel: ObservableObject {
     @Published var autoInstall: Bool { didSet { UserDefaults.standard.set(autoInstall, forKey: "autoInstall") } }
     @Published var serverVersion = 0
     @Published var serverOnline: Bool?
+    /// نتيجة آخر فحص للتحديثات
+    var lastCheck: (added: Int, updated: Int, first: Bool)?
 
     let transfers = TransferCenter.shared
     let docs: URL
@@ -130,7 +132,7 @@ final class AppModel: ObservableObject {
         if built.0.isEmpty { loadError = "تعذّر تحميل المصدر. تحقّق من الاتصال وأعد المحاولة." }
         else {
             catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date()
-            UpdateWatcher.compare(built.0.map { .init(bundleID: $0.bundleID, name: $0.name, version: $0.version) })
+            lastCheck = UpdateWatcher.compare(built.0.map { .init(bundleID: $0.bundleID, name: $0.name, version: $0.version) })
         }
         if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من المصادر") }
         Task { await checkServer() }
