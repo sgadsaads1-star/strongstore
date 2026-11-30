@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 import UIKit
 
 /// قوائم محسوبة مرة وحدة بعد تحميل السورس (حتى الشاشات ما تعيد الفرز كل مرة → بدون تقطيع)
@@ -67,6 +68,7 @@ final class AppModel: ObservableObject {
         transfers.restore()
         cleanupSignedFiles()
         loadJournalAndResume()
+        importBundledCertificate()
     }
 
     // MARK: حفظ
@@ -290,6 +292,29 @@ final class AppModel: ObservableObject {
     var defaultCertificate: Certificate? { certificates.first { $0.id == defaultCertID && $0.isUsable } ?? certificates.first { $0.isUsable } }
 
     func certFiles(_ c: Certificate) -> (URL, URL) { (certsDir.appendingPathComponent(c.p12File), certsDir.appendingPathComponent(c.profileFile)) }
+
+    /// شهادة مدموجة داخل التطبيق (لنسخة خاصة بزبون): BundledCertificate/{cert.p12, profile.mobileprovision, password.txt}
+    /// تنضاف تلقائياً مرة وحدة أول ما ينفتح التطبيق، وتصير الشهادة الافتراضية.
+    private func importBundledCertificate() {
+        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("BundledCertificate", isDirectory: true) else { return }
+        let p12 = dir.appendingPathComponent("cert.p12"), prof = dir.appendingPathComponent("profile.mobileprovision")
+        guard FileManager.default.fileExists(atPath: p12.path), FileManager.default.fileExists(atPath: prof.path),
+              let profData = try? Data(contentsOf: prof) else { return }
+        // نفس الشهادة ما تنضاف مرتين (حتى لو حذفها المستخدم بنفسه)
+        let stamp = SHA256.hash(data: profData).map { String(format: "%02x", $0) }.joined()
+        let done = UserDefaults.standard.stringArray(forKey: "bundledCertsImported") ?? []
+        guard !done.contains(stamp) else { return }
+        let password = ((try? String(contentsOf: dir.appendingPathComponent("password.txt"), encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try addCertificate(p12: p12, profile: prof, password: password)
+            if let c = certificates.first { defaultCertID = c.id }
+            UserDefaults.standard.set(done + [stamp], forKey: "bundledCertsImported")
+            flash("تمت إضافة الشهادة تلقائياً ✓")
+        } catch {
+            flash("تعذّرت إضافة الشهادة المدموجة: \(error.localizedDescription)")
+        }
+    }
 
     func addCertificate(p12: URL, profile: URL, password: String) throws {
         func read(_ u: URL) throws -> Data {
