@@ -35,17 +35,13 @@ enum OnDeviceSigner {
         defer { try? fm.removeItem(at: work) }
 
         stage("جارٍ فك الملف…")
-        // بدون فحص CRC: الملف يتوقّع ويتغلّف من جديد، والفحص يبطّئ الفك كثير بالملفات الكبيرة
-        do { try fm.unzipItem(at: src, to: work, skipCRC32: true) }
-        catch {
-            // محاولة ثانية بالطريقة العادية (مع فحص CRC) قبل ما نعتبره فشل
-            try? fm.removeItem(at: work); try? fm.createDirectory(at: work, withIntermediateDirectories: true)
-            do { try fm.unzipItem(at: src, to: work) }
-            catch { throw AppError.message("تعذّر فتح ملف IPA. الملف ممكن يكون تالف أو ناقص — نزّله مرة ثانية.") }
-        }
+        // مع فحص CRC: أي تلف بالملف ينكشف هنا بدل ما يطلع تطبيق موقّع خربان
+        do { try fm.unzipItem(at: src, to: work) }
+        catch { throw AppError.message("الملف تالف أو ناقص — احذفه ونزّله مرة ثانية.") }
         let payload = work.appendingPathComponent("Payload", isDirectory: true)
         guard let appName = try? fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
-            throw AppError.message("لا يحتوي ملف IPA على تطبيق.")
+            // الفك "نجح" بس ما طلع شي = قائمة محتويات الملف تالفة
+            throw AppError.message("الملف تالف أو ناقص (ما بيه تطبيق) — احذفه ونزّله مرة ثانية.")
         }
         let app = payload.appendingPathComponent(appName, isDirectory: true)
 

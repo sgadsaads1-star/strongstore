@@ -79,6 +79,13 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         t.resume()
     }
 
+    /// بداية القطعة من Content-Range: "bytes a-b/total" → a
+    static func rangeStart(_ http: HTTPURLResponse) -> Int64? {
+        guard let cr = http.value(forHTTPHeaderField: "Content-Range"),
+              let sp = cr.firstIndex(of: " "), let dash = cr.firstIndex(of: "-") else { return nil }
+        return Int64(cr[cr.index(after: sp)..<dash].trimmingCharacters(in: .whitespaces))
+    }
+
     private static func totalSize(_ http: HTTPURLResponse) -> Int64? {
         guard let cr = http.value(forHTTPHeaderField: "Content-Range"), let slash = cr.lastIndex(of: "/") else { return nil }
         return Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces))
@@ -117,8 +124,10 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        // لازم 206: إذا السيرفر رجّع الملف كامل (200) القطعة راح تنكتب غلط
-        guard (response as? HTTPURLResponse)?.statusCode == 206, var r = running[dataTask.taskIdentifier] else {
+        // لازم 206 ويبدأ بالضبط من النقطة اللي طلبناها — بعض السيرفرات/الكاش ترجّع قطعة ثانية
+        guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+              var r = running[dataTask.taskIdentifier], let st = states[r.key],
+              Self.rangeStart(http) == st.parts[r.part].pos else {
             completionHandler(.cancel); return
         }
         r.ok = true; running[dataTask.taskIdentifier] = r
@@ -185,7 +194,18 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         let dest = part.deletingPathExtension().appendingPathExtension("ipa")
         do { try FileManager.default.moveItem(at: part, to: dest) }
         catch { DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .failed("تعذّر حفظ الملف") } }; return }
-        DispatchQueue.main.async { self.transfers.deliverDownload(key: key, title: st.title, file: dest) }
+        // نتأكد إن الملف المجمّع IPA سليم قبل ما نسلّمه. إذا لا: نعيد التنزيل باتصال واحد تلقائياً
+        DispatchQueue.global(qos: .userInitiated).async {
+            if (try? IPAReader.read(dest)) != nil {
+                DispatchQueue.main.async { self.transfers.deliverDownload(key: key, title: st.title, file: dest) }
+            } else {
+                try? FileManager.default.removeItem(at: dest)
+                DispatchQueue.main.async {
+                    self.transfers.update(key) { $0.stage = .downloading; $0.progress = 0 }
+                    self.transfers.singleDownload(st.url, key: key, title: st.title, icon: st.icon.flatMap(URL.init(string:)))
+                }
+            }
+        }
     }
 
     private func fail(_ key: String, _ message: String) {
@@ -249,7 +269,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     func backgroundPartFinished(key: String, part i: Int, file: URL, response: URLResponse?) {
         q.sync {
             guard var st = states[key], i < st.parts.count else { return }
-            guard (response as? HTTPURLResponse)?.statusCode == 206,
+            guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+                  Self.rangeStart(http) == st.parts[i].pos,
                   let src = try? FileHandle(forReadingFrom: file),
                   let dst = FileHandle(forWritingAtPath: st.target) else {
                 backgroundPartFailed(key: key, part: i); return
