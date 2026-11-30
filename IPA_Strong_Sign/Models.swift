@@ -49,10 +49,85 @@ enum AppCategory: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+// MARK: - تجميع إصدارات نفس التطبيق
+
+enum VersionGrouping {
+    static let maxOlder = 3
+
+    /// مفتاح "نفس التطبيق": المعرّف + الاسم بدون رقم الإصدار.
+    /// "WhatsApp gold" و"WhatsApp++" يبقون منفصلين لأن الاسم مختلف، حتى لو المعرّف نفسه.
+    static func key(_ a: CatalogApp) -> String {
+        a.bundleID.lowercased() + "|" + baseName(a.name)
+    }
+
+    /// رقم إصدار بآخر الاسم: " v5" أو "-4.3.1" أو "(2.1)". ما يشيل "(iOS 15)" ولا رقم وحيد مثل "Minecraft 2".
+    private static let tail = try! NSRegularExpression(
+        pattern: "(?:[\\s\\-_—–:]+(?:v\\d+(?:\\.\\d+)*|\\d+(?:\\.\\d+)+)|\\s*\\((?:v\\d+(?:\\.\\d+)*|\\d+(?:\\.\\d+)+)\\))\\s*$",
+        options: [.caseInsensitive])
+
+    static func baseName(_ name: String) -> String {
+        var s = SearchNormalizer.normalize(name).trimmingCharacters(in: .whitespaces)
+        // يشيل رقم الإصدار من آخر الاسم: "Instagram — 430.0.0"، "Beegram-454.0.0"، "سينمانا v5"، "PicsArtGold_21.8.6"
+        while true {
+            let r = NSRange(s.startIndex..., in: s)
+            guard let m = tail.firstMatch(in: s, range: r), m.range.length > 0, m.range.location > 0,
+                  let rr = Range(m.range, in: s) else { break }
+            s.removeSubrange(rr)
+        }
+        return s.trimmingCharacters(in: CharacterSet.whitespaces.union(.punctuationCharacters))
+    }
+
+    /// مقارنة إصدارات رقمية (5.10 أحدث من 5.9). إذا تساوت: الأحدث تاريخاً.
+    static func isNewer(_ a: CatalogApp, than b: CatalogApp) -> Bool {
+        let c = compare(a.version, b.version)
+        if c != 0 { return c > 0 }
+        return (a.date ?? .distantPast) > (b.date ?? .distantPast)
+    }
+
+    static func compare(_ x: String, _ y: String) -> Int {
+        func parts(_ s: String) -> [Int] {
+            s.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0.prefix(9)) }
+        }
+        let a = parts(x), b = parts(y)
+        for i in 0..<max(a.count, b.count) {
+            let p = i < a.count ? a[i] : 0, q = i < b.count ? b[i] : 0
+            if p != q { return p < q ? -1 : 1 }
+        }
+        return 0
+    }
+
+    /// يرجّع أحدث نسخة من كل تطبيق، وكل وحدة بيها لحد 3 إصدارات أقدم.
+    static func group(_ all: [CatalogApp]) -> [CatalogApp] {
+        var groups: [String: [CatalogApp]] = [:]
+        var order: [String] = []
+        for a in all {
+            let k = key(a)
+            if groups[k] == nil { order.append(k) }
+            groups[k, default: []].append(a)
+        }
+        var out: [CatalogApp] = []
+        for k in order {
+            let sorted = groups[k]!.sorted { isNewer($0, than: $1) }
+            var head = sorted[0]
+            var seenVersions: Set<String> = [head.version]
+            var older: [CatalogApp] = []
+            for a in sorted.dropFirst() where older.count < maxOlder {
+                if seenVersions.insert(a.version).inserted { older.append(a) }
+            }
+            head.olderVersions = older
+            out.append(head)
+        }
+        // الترتيب الأصلي حسب موقع أحدث نسخة بالسورس
+        return out.sorted { $0.index < $1.index }
+    }
+}
+
 // MARK: - تطبيق من السورس
 
 struct CatalogApp: Identifiable, Hashable {
     let id: String
+    /// إصدارات أقدم من نفس التطبيق (حد أقصى 3) — تظهر بس داخل صفحة التطبيق
+    var olderVersions: [CatalogApp] = []
     let index: Int
     let name: String
     let bundleID: String

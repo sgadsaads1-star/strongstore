@@ -131,7 +131,9 @@ final class AppModel: ObservableObject {
                 news += n.enumerated().compactMap { NewsItem(json: $0.element, index: nOffset + $0.offset) }
                 parsed += 1
             }
-            return (all, news, AppModel.buildShelves(all), parsed)
+            // أحدث نسخة بس تطلع بالقوائم والبحث، والأقدم (لحد 3) داخل صفحة التطبيق
+            let latest = VersionGrouping.group(all)
+            return (latest, news, AppModel.buildShelves(latest), parsed)
     }
 
     // MARK: نسخة محفوظة من السورسات (تظهر فوراً عند الفتح، والتحديث يكمل بالخلفية)

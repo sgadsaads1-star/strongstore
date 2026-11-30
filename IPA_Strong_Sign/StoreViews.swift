@@ -489,6 +489,31 @@ struct AppDetailView: View {
                     .padding(.horizontal, 20)
                 }
 
+                // إصدارات أقدم (لحد 3) — تظهر هنا بس، مو بالقوائم والبحث
+                if !app.olderVersions.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("إصدارات أقدم").font(Theme.display(22)).padding(.bottom, 8)
+                        ForEach(app.olderVersions) { old in
+                            VStack(spacing: 0) {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("الإصدار \(old.version)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
+                                        Text([Format.date(old.date), old.size > 0 ? Format.size(old.size) : nil]
+                                            .compactMap { $0 }.joined(separator: " · "))
+                                            .font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+                                    }
+                                    Spacer()
+                                    GetButton(app: old)
+                                }
+                                .padding(.vertical, 10)
+                                AppJobs(key: old.id)
+                                Divider()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+
                 // معلومات
                 VStack(alignment: .leading, spacing: 0) {
                     Text("معلومات").font(Theme.display(22)).padding(.bottom, 8)
