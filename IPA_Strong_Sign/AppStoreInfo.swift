@@ -113,12 +113,8 @@ struct PreviewShots: View {
     }
 
     private func shot(_ u: URL, fit: Bool = false) -> some View {
-        AsyncImage(url: u) { phase in
-            switch phase {
-            case .success(let img): img.resizable().aspectRatio(contentMode: .fit)
-            case .failure: Image(systemName: "photo").font(.system(size: 30)).foregroundStyle(Theme.ink3).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.paper2)
-            default: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.paper2)
-            }
+        CachedImage(url: u, points: fit ? 900 : 420, contentMode: .fit) {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.paper2)
         }
         .clipShape(RoundedRectangle(cornerRadius: fit ? 24 : 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: fit ? 24 : 22, style: .continuous).stroke(Theme.line, lineWidth: fit ? 0 : 1))

@@ -1,0 +1,297 @@
+import Foundation
+import UIKit
+
+/// تنزيل سريع: الملف ينقسم لقطع وتنزل بنفس الوقت (لحد 8 اتصالات)، مثل برامج التنزيل.
+/// السيرفرات مثل GitHub تحدّد سرعة كل اتصال، فعدة اتصالات = سرعة أعلى بكثير.
+/// - والتطبيق مفتوح: القطع تنزل بجلسة عادية وتنكتب مباشرة بمكانها بالملف.
+/// - من تطلع من التطبيق: الأجزاء الباقية تنتقل لجلسة الخلفية (كل جزء طلب Range) وتكمل.
+/// - الحالة تنحفظ، فإذا التطبيق انسد يكمل من نفس النقطة.
+/// - إذا السيرفر ما يدعم Range أو الملف صغير: تنزيل عادي باتصال واحد.
+final class ParallelDownloads: NSObject, URLSessionDataDelegate {
+    static let shared = ParallelDownloads()
+
+    static let maxConnections = 8
+    static let minPartSize: Int64 = 4 << 20       // 4 م.ب لكل قطعة على الأقل
+    static let minParallelSize: Int64 = 8 << 20   // أصغر من 8 م.ب: اتصال واحد يكفي
+
+    struct Part: Codable { var start: Int64; var end: Int64; var pos: Int64; var isDone: Bool { pos > end } }
+    struct State: Codable {
+        var key: String; var title: String; var icon: String?
+        var url: URL; var total: Int64; var target: String
+        var parts: [Part]
+        var inBackground = false
+        var downloaded: Int64 { parts.reduce(0) { $0 + ($1.pos - $1.start) } }
+    }
+
+    private let q = DispatchQueue(label: "com.ipastrong.sign.parallel")
+    private var states: [String: State] = [:]
+    private struct Running { let key: String; let part: Int; let fh: FileHandle; var ok = false }
+    private var running: [Int: Running] = [:]          // taskIdentifier → جزء
+    private var retries: [String: Int] = [:]           // "key#part" → عدد المحاولات
+    private var lastReport: [String: TimeInterval] = [:]
+    private var lastPersist: TimeInterval = 0
+    private static let defaultsKey = "parallelDownloads"
+
+    private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.httpMaximumConnectionsPerHost = Self.maxConnections
+        c.timeoutIntervalForRequest = 60
+        c.timeoutIntervalForResource = 60 * 60 * 6
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.urlCache = nil
+        let oq = OperationQueue(); oq.maxConcurrentOperationCount = 1; oq.underlyingQueue = q
+        return URLSession(configuration: c, delegate: self, delegateQueue: oq)
+    }()
+
+    private var transfers: TransferCenter { .shared }
+
+    override init() {
+        super.init()
+        if let d = UserDefaults.standard.data(forKey: Self.defaultsKey),
+           let s = try? JSONDecoder().decode([String: State].self, from: d) { states = s }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.moveToBackground()
+        }
+    }
+
+    private func persist() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(states), forKey: Self.defaultsKey)
+    }
+
+    // MARK: البدء
+
+    /// يفحص السيرفر: إذا يدعم Range والملف كبير → تنزيل متوازي، وإلا fallback (اتصال واحد)
+    func start(_ url: URL, key: String, title: String, icon: URL?, fallback: @escaping () -> Void) {
+        var probe = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let t = URLSession.shared.dataTask(with: probe) { [weak self] _, resp, err in
+            guard let self, err == nil, let http = resp as? HTTPURLResponse, http.statusCode == 206,
+                  let total = Self.totalSize(http), total >= Self.minParallelSize
+            else { DispatchQueue.main.async { fallback() }; return }
+            // نحفظ الرابط الأصلي مو النهائي: روابط GitHub النهائية (objects.githubusercontent) تنتهي بعد دقائق،
+            // فكل اتصال يتبع التحويل بنفسه وما يتأثر إذا التنزيل طوّل أو كمل بعدين
+            self.q.async { self.begin(url, key: key, title: title, icon: icon, total: total) }
+        }
+        t.resume()
+    }
+
+    private static func totalSize(_ http: HTTPURLResponse) -> Int64? {
+        guard let cr = http.value(forHTTPHeaderField: "Content-Range"), let slash = cr.lastIndex(of: "/") else { return nil }
+        return Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces))
+    }
+
+    private func begin(_ url: URL, key: String, title: String, icon: URL?, total: Int64) {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Incoming", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(UUID().uuidString + ".part")
+        FileManager.default.createFile(atPath: target.path, contents: nil)
+
+        let n = Int(max(2, min(Int64(Self.maxConnections), total / Self.minPartSize)))
+        let size = (total + Int64(n) - 1) / Int64(n)
+        var parts: [Part] = []
+        var s: Int64 = 0
+        while s < total { let e = min(total - 1, s + size - 1); parts.append(Part(start: s, end: e, pos: s)); s = e + 1 }
+
+        states[key] = State(key: key, title: title, icon: icon?.absoluteString, url: url, total: total, target: target.path, parts: parts)
+        persist()
+        for i in parts.indices { launch(key, part: i) }
+    }
+
+    private func launch(_ key: String, part i: Int) {
+        guard let st = states[key], i < st.parts.count, !st.parts[i].isDone,
+              let fh = FileHandle(forWritingAtPath: st.target) else { return }
+        let p = st.parts[i]
+        var r = URLRequest(url: st.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        r.setValue("bytes=\(p.pos)-\(p.end)", forHTTPHeaderField: "Range")
+        let t = session.dataTask(with: r)
+        running[t.taskIdentifier] = Running(key: key, part: i, fh: fh)
+        t.priority = URLSessionTask.highPriority
+        t.resume()
+    }
+
+    // MARK: URLSessionDataDelegate (على q)
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        // لازم 206: إذا السيرفر رجّع الملف كامل (200) القطعة راح تنكتب غلط
+        guard (response as? HTTPURLResponse)?.statusCode == 206, var r = running[dataTask.taskIdentifier] else {
+            completionHandler(.cancel); return
+        }
+        r.ok = true; running[dataTask.taskIdentifier] = r
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        // بعد الانتقال للخلفية ما نكتب: جلسة الخلفية تكمل من النقطة اللي انحفظت
+        guard let r = running[dataTask.taskIdentifier], var st = states[r.key], !st.inBackground else { return }
+        let p = st.parts[r.part]
+        let room = p.end - p.pos + 1
+        guard room > 0 else { return }
+        let chunk = Int64(data.count) > room ? data.prefix(Int(room)) : data
+        do { try r.fh.seek(toOffset: UInt64(p.pos)); try r.fh.write(contentsOf: chunk) } catch { dataTask.cancel(); return }
+        st.parts[r.part].pos += Int64(chunk.count)
+        states[r.key] = st
+        report(r.key, st)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let r = running.removeValue(forKey: task.taskIdentifier) else { return }
+        try? r.fh.close()
+        guard let st = states[r.key] else { return }
+        if st.inBackground { persist(); return }                  // انتقل لجلسة الخلفية — مو خطأ
+        if st.parts[r.part].isDone {
+            persist()
+            if st.parts.allSatisfy(\.isDone) { finish(r.key) }
+            return
+        }
+        // الجزء ما كمل: نعيد من نفس النقطة (لحد 5 مرات لكل جزء)
+        let rk = "\(r.key)#\(r.part)"
+        let n = (retries[rk] ?? 0) + 1
+        retries[rk] = n
+        if !r.ok && n == 1 && st.downloaded == 0 && running.values.allSatisfy({ $0.key != r.key || !$0.ok }) {
+            // السيرفر رفض Range من البداية → نرجع للتنزيل العادي
+            fallbackToSingle(r.key); return
+        }
+        if n <= 5 {
+            q.asyncAfter(deadline: .now() + Double(n)) { [weak self] in self?.launch(r.key, part: r.part) }
+        } else {
+            fail(r.key, (error as NSError?)?.localizedDescription ?? "انقطع التنزيل")
+        }
+    }
+
+    private func report(_ key: String, _ st: State) {
+        let now = Date().timeIntervalSince1970
+        guard now - (lastReport[key] ?? 0) >= 0.15 else { return }
+        lastReport[key] = now
+        // نحفظ التقدّم كل ثانيتين: إذا iOS سكّر التطبيق، يكمل من هنا مو من الصفر
+        if now - lastPersist >= 2 { lastPersist = now; persist() }
+        let p = Double(st.downloaded) / Double(max(1, st.total))
+        DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .downloading; $0.progress = p } }
+    }
+
+    // MARK: النهاية
+
+    private func finish(_ key: String) {
+        guard let st = states.removeValue(forKey: key) else { return }
+        persist()
+        retries = retries.filter { !$0.key.hasPrefix(key + "#") }
+        let part = URL(fileURLWithPath: st.target)
+        let dest = part.deletingPathExtension().appendingPathExtension("ipa")
+        do { try FileManager.default.moveItem(at: part, to: dest) }
+        catch { DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .failed("تعذّر حفظ الملف") } }; return }
+        DispatchQueue.main.async { self.transfers.deliverDownload(key: key, title: st.title, file: dest) }
+    }
+
+    private func fail(_ key: String, _ message: String) {
+        cancelTasks(key)
+        if let st = states.removeValue(forKey: key) { try? FileManager.default.removeItem(atPath: st.target) }
+        persist()
+        DispatchQueue.main.async {
+            self.transfers.update(key) { $0.stage = .failed("فشل التنزيل: \(message)") }
+            Notifier.post(title: "التنزيل", body: message)
+        }
+    }
+
+    private func fallbackToSingle(_ key: String) {
+        cancelTasks(key)
+        guard let st = states.removeValue(forKey: key) else { return }
+        try? FileManager.default.removeItem(atPath: st.target)
+        persist()
+        DispatchQueue.main.async { self.transfers.singleDownload(st.url, key: key, title: st.title, icon: st.icon.flatMap(URL.init(string:))) }
+    }
+
+    private func cancelTasks(_ key: String) {
+        session.getAllTasks { [weak self] tasks in
+            self?.q.async {
+                guard let self else { return }
+                for t in tasks where self.running[t.taskIdentifier]?.key == key { t.cancel() }
+            }
+        }
+    }
+
+    func cancel(_ key: String) {
+        q.async { [self] in
+            cancelTasks(key)
+            if let st = states.removeValue(forKey: key) { try? FileManager.default.removeItem(atPath: st.target) }
+            persist()
+        }
+    }
+
+    // MARK: الخلفية
+
+    /// التطبيق راح للخلفية: الأجزاء الباقية تنتقل لجلسة الخلفية مالت iOS (تكمل حتى لو التطبيق انسد)
+    private func moveToBackground() {
+        let bg = BackgroundTime.begin("parallel-handoff")
+        q.async { [self] in
+            defer { BackgroundTime.end(bg) }
+            for key in states.keys where !(states[key]?.inBackground ?? true) {
+                states[key]?.inBackground = true
+                guard let st = states[key] else { continue }
+                for (i, p) in st.parts.enumerated() where !p.isDone {
+                    var r = URLRequest(url: st.url)
+                    r.setValue("bytes=\(p.pos)-\(p.end)", forHTTPHeaderField: "Range")
+                    transfers.backgroundPart(r, key: key, title: st.title, icon: st.icon, part: i)
+                }
+            }
+            persist()
+            session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        }
+    }
+
+    /// جزء خلص بجلسة الخلفية: ننسخ بياناته لمكانه بالملف (لازم قبل ما ترجع الدالة)
+    func backgroundPartFinished(key: String, part i: Int, file: URL, response: URLResponse?) {
+        q.sync {
+            guard var st = states[key], i < st.parts.count else { return }
+            guard (response as? HTTPURLResponse)?.statusCode == 206,
+                  let src = try? FileHandle(forReadingFrom: file),
+                  let dst = FileHandle(forWritingAtPath: st.target) else {
+                backgroundPartFailed(key: key, part: i); return
+            }
+            defer { try? src.close(); try? dst.close() }
+            var pos = st.parts[i].pos
+            do {
+                try dst.seek(toOffset: UInt64(pos))
+                while let chunk = try src.read(upToCount: 1 << 20), !chunk.isEmpty {
+                    let room = st.parts[i].end - pos + 1
+                    guard room > 0 else { break }
+                    let c = Int64(chunk.count) > room ? chunk.prefix(Int(room)) : chunk
+                    try dst.write(contentsOf: c)
+                    pos += Int64(c.count)
+                }
+            } catch { return }
+            st.parts[i].pos = pos
+            states[key] = st
+            persist()
+            if st.parts.allSatisfy(\.isDone) { finish(key) }
+        }
+    }
+
+    /// جزء فشل بجلسة الخلفية: نعيد طلبه من نفس النقطة
+    func backgroundPartFailed(key: String, part i: Int) {
+        q.async { [self] in
+            guard let st = states[key], i < st.parts.count, !st.parts[i].isDone else { return }
+            let rk = "\(key)#\(i)"; let n = (retries[rk] ?? 0) + 1; retries[rk] = n
+            guard n <= 5 else { fail(key, "انقطع التنزيل"); return }
+            var r = URLRequest(url: st.url)
+            r.setValue("bytes=\(st.parts[i].pos)-\(st.parts[i].end)", forHTTPHeaderField: "Range")
+            transfers.backgroundPart(r, key: key, title: st.title, icon: st.icon, part: i)
+        }
+    }
+
+    /// عند فتح التطبيق: تنزيلات متوازية انقطعت (التطبيق انسد وهي بالواجهة) تكمل
+    func resumeOrphans(activeBackgroundKeys: Set<String>) {
+        q.async { [self] in
+            for (key, st) in states where !activeBackgroundKeys.contains(key) && !running.values.contains(where: { $0.key == key }) {
+                guard FileManager.default.fileExists(atPath: st.target) else { states[key] = nil; continue }
+                states[key]?.inBackground = false
+                if st.parts.allSatisfy(\.isDone) { finish(key); continue }
+                DispatchQueue.main.async {
+                    self.transfers.upsert(Job(id: key, kind: .download, title: st.title, iconURL: st.icon.flatMap(URL.init(string:)),
+                                              stage: .downloading, progress: Double(st.downloaded) / Double(max(1, st.total))))
+                }
+                for i in st.parts.indices { launch(key, part: i) }
+            }
+            persist()
+        }
+    }
+}

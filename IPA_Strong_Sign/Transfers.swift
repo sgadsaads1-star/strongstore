@@ -45,6 +45,7 @@ private struct TaskMeta: Codable {
     var title: String
     var icon: String?
     var body: String?      // ملف جسم الرفع (للحذف بعدين)
+    var part: Int?         // جزء من تنزيل متوازي (ParallelDownloads)
 }
 
 /// تنزيل ورفع بالخلفية (URLSession background) — يكمل حتى لو طلعت من التطبيق
@@ -154,6 +155,11 @@ final class TransferCenter: NSObject, ObservableObject {
     /// يرجّع المهام اللي جانت شغالة قبل ما ينسد التطبيق
     func restore() {
         session.getAllTasks { tasks in
+            // تنزيلات متوازية: الأجزاء اللي بجلسة الخلفية تكمل وحدها، والباقي (انقطع والتطبيق مفتوح) يكمل هنا
+            let bgKeys = Set(tasks.compactMap { t -> String? in
+                guard let m = Self.meta(t), m.part != nil else { return nil }; return m.key
+            })
+            ParallelDownloads.shared.resumeOrphans(activeBackgroundKeys: bgKeys)
             let restored: [Job] = tasks.compactMap { t in
                 guard let meta = Self.meta(t) else { return nil }
                 return Job(id: meta.key, kind: meta.kind, title: meta.title, iconURL: meta.icon.flatMap(URL.init(string:)),
@@ -173,6 +179,19 @@ final class TransferCenter: NSObject, ObservableObject {
     func download(_ url: URL, key: String, title: String, icon: URL?) {
         guard !isRunning(key) else { return }
         upsert(Job(id: key, kind: .download, title: title, iconURL: icon, stage: .waiting))
+        Notifier.requestPermission()
+        // والتطبيق مفتوح: تنزيل متوازي (عدة اتصالات) إذا السيرفر يدعمه، وإلا اتصال واحد
+        if UIApplication.shared.applicationState == .active {
+            ParallelDownloads.shared.start(url, key: key, title: title, icon: icon) { [weak self] in
+                self?.singleDownload(url, key: key, title: title, icon: icon)
+            }
+        } else {
+            singleDownload(url, key: key, title: title, icon: icon)
+        }
+    }
+
+    /// تنزيل باتصال واحد (السيرفر ما يدعم Range، أو الملف صغير، أو التطبيق بالخلفية)
+    func singleDownload(_ url: URL, key: String, title: String, icon: URL?) {
         observeBackgroundHandoff()
         let active = UIApplication.shared.applicationState == .active
         let task = (active ? foreground : session).downloadTask(with: url)
@@ -191,7 +210,23 @@ final class TransferCenter: NSObject, ObservableObject {
         Notifier.requestPermission()
     }
 
+    /// جزء من تنزيل متوازي ينتقل لجلسة الخلفية
+    func backgroundPart(_ request: URLRequest, key: String, title: String, icon: String?, part: Int) {
+        let task = session.downloadTask(with: request)
+        task.taskDescription = Self.encode(TaskMeta(key: key, kind: .download, title: title, icon: icon, part: part))
+        task.priority = URLSessionTask.highPriority
+        task.resume()
+    }
+
+    /// تنزيل خلص (عادي أو متوازي): يتسلّمه AppModel، أو ينحفظ لحد ما ينفتح التطبيق
+    func deliverDownload(key: String, title: String, file: URL) {
+        Notifier.post(title: title, body: "اكتمل التنزيل")
+        if let h = onDownloaded { h(key, file) }
+        else { savePending(Finished(key: key, path: file.path, title: title)) }
+    }
+
     func cancel(_ key: String) {
+        ParallelDownloads.shared.cancel(key)
         for s in [session, foreground] {
             s.getAllTasks { tasks in
                 tasks.filter { Self.meta($0)?.key == key }.forEach { $0.cancel() }
@@ -251,6 +286,10 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let meta = Self.meta(downloadTask) else { return }
+        if let part = meta.part {
+            ParallelDownloads.shared.backgroundPartFinished(key: meta.key, part: part, file: location, response: downloadTask.response)
+            return
+        }
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             DispatchQueue.main.async { self.update(meta.key) { $0.stage = .failed("حدث خطأ في التنزيل (\(http.statusCode))") } }
             return
@@ -261,11 +300,7 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         let dest = dir.appendingPathComponent(UUID().uuidString + ".ipa")
         do {
             try FileManager.default.moveItem(at: location, to: dest)
-            DispatchQueue.main.async {
-                Notifier.post(title: meta.title, body: "اكتمل التنزيل وأُضيف إلى المكتبة")
-                if let h = self.onDownloaded { h(meta.key, dest) }
-                else { self.savePending(Finished(key: meta.key, path: dest.path, title: meta.title)) }
-            }
+            DispatchQueue.main.async { self.deliverDownload(key: meta.key, title: meta.title, file: dest) }
         } catch {
             DispatchQueue.main.async { self.update(meta.key) { $0.stage = .failed("تعذّر حفظ الملف") } }
         }
@@ -289,6 +324,12 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         lock.unlock()
         if movedToBackground { return }
         if let body = meta.body { try? FileManager.default.removeItem(atPath: body) }
+        if let part = meta.part {
+            if let error, (error as NSError).code != NSURLErrorCancelled {
+                ParallelDownloads.shared.backgroundPartFailed(key: meta.key, part: part)
+            }
+            return
+        }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
             let msg = (error as NSError).code == NSURLErrorTimedOut ? "انتهت مهلة الاتصال. أعد المحاولة." : "فشل الاتصال: \(error.localizedDescription)"

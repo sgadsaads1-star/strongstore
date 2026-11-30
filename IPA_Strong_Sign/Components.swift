@@ -13,12 +13,7 @@ struct AppIcon: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let url {
-                AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
-                    switch phase {
-                    case .success(let img): img.resizable().scaledToFill()
-                    default: placeholder
-                    }
-                }
+                CachedImage(url: url, points: size) { placeholder }
             } else { placeholder }
         }
         .frame(width: size, height: size)
@@ -40,10 +35,9 @@ struct BlurredIcon: View {
     var body: some View {
         Color.clear
             .overlay(
-                AsyncImage(url: url) { phase in
-                    if case .success(let img) = phase { img.resizable().scaledToFill().blur(radius: 40).saturation(1.5).opacity(0.75) }
-                    else { Theme.paper2 }
-                }
+                // صورة صغيرة (48 نقطة) تتمدد وتتضبّب: نفس الشكل وبكلفة أقل بكثير من تضبيب أيقونة كاملة
+                CachedImage(url: url, points: 48) { Theme.paper2 }
+                    .blur(radius: 30).saturation(1.5).opacity(0.75)
             )
             .clipped()
     }

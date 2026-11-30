@@ -125,9 +125,7 @@ struct NewsCard: View {
             Color.clear
                 .frame(height: 300)
                 .overlay(
-                    AsyncImage(url: item.imageURL) { phase in
-                        if case .success(let img) = phase { img.resizable().scaledToFill() } else { item.tint.opacity(0.25) }
-                    }
+                    CachedImage(url: item.imageURL, points: 420) { item.tint.opacity(0.25) }
                 )
                 .clipped()
             VStack(alignment: .leading, spacing: 6) {
@@ -568,6 +566,8 @@ struct AppDetailView: View {
 struct SearchView: View {
     @EnvironmentObject var model: AppModel
     @State private var query = ""
+    @State private var results: [CatalogApp] = []
+    @State private var searching = false
     private let suggestions = ["انستغرام", "تيك توك", "واتساب", "يوتيوب", "سناب", "ببجي", "ماينكرافت", "سبوتيفاي", "نتفلكس", "تيليجرام"]
 
     var body: some View {
@@ -598,8 +598,9 @@ struct SearchView: View {
                         .padding(.vertical, 10)
                     }
                 } else {
-                    let results = model.search(query)
-                    if results.isEmpty {
+                    if results.isEmpty && searching {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if results.isEmpty {
                         EmptyState(symbol: "magnifyingglass", title: "لا توجد نتائج", message: "جرّب اسمًا آخر بالعربية أو الإنجليزية.")
                             .frame(maxHeight: .infinity)
                     } else {
@@ -618,6 +619,17 @@ struct SearchView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "تطبيقات، ألعاب، نسخ بلس…")
             .autocorrectionDisabled()
             .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
+            // البحث يبدأ بعد ما توقف كتابة (0.25 ث) ويشتغل بالخلفية — الكتابة تبقى سلسة
+            .task(id: "\(query)|\(model.catalog.count)") {
+                let q = query, catalog = model.catalog
+                guard !q.trimmingCharacters(in: .whitespaces).isEmpty else { results = []; return }
+                searching = true
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
+                let r = await Task.detached(priority: .userInitiated) { AppModel.search(q, in: catalog) }.value
+                guard !Task.isCancelled else { return }
+                results = r; searching = false
+            }
         }
     }
 }

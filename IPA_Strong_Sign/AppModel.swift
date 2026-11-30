@@ -197,12 +197,14 @@ final class AppModel: ObservableObject {
     }
 
     func apps(in c: AppCategory) -> [CatalogApp] { shelves.byCategory[c] ?? [] }
-    func search(_ q: String) -> [CatalogApp] {
+    func search(_ q: String) -> [CatalogApp] { Self.search(q, in: catalog) }
+
+    nonisolated static func search(_ q: String, in catalog: [CatalogApp]) -> [CatalogApp] {
         let terms = SearchNormalizer.terms(for: q)
         guard !terms.isEmpty else { return [] }
         func rank(_ a: CatalogApp) -> Int {
             if terms.contains(where: { a.searchKey.hasPrefix($0) }) { return 0 }   // الاسم يبدأ بالكلمة
-            if terms.contains(where: { SearchNormalizer.normalize(a.name).contains($0) }) { return 1 }  // بالاسم
+            if terms.contains(where: { a.nameKey.contains($0) }) { return 1 }  // بالاسم
             return 2                                                                 // بالمطوّر أو المعرّف
         }
         return catalog.filter { a in terms.contains { a.searchKey.contains($0) } }

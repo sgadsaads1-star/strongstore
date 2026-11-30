@@ -141,6 +141,8 @@ struct CatalogApp: Identifiable, Hashable {
     let category: AppCategory
     let parsed: ParsedDescription
     let searchKey: String
+    /// الاسم مطبّع مسبقاً (للترتيب بالبحث بدون حساب كل مرة)
+    let nameKey: String
     /// صور من السورس نفسه (screenshotURLs) إذا موجودة
     let screenshots: [URL]
 
@@ -180,6 +182,7 @@ struct CatalogApp: Identifiable, Hashable {
         self.parsed = FeatureParser.parse(desc)
         self.id = "\(index)-\(bundle)-\(ver)"
         self.searchKey = SearchNormalizer.normalize(name + " " + dev + " " + bundle)
+        self.nameKey = SearchNormalizer.normalize(name)
         let rawShots = (a["screenshotURLs"] as? [Any]) ?? (a["screenshots"] as? [Any]) ?? (v["screenshotURLs"] as? [Any]) ?? []
         self.screenshots = rawShots.compactMap { item -> URL? in
             if let s = item as? String { return URL.httpURL(s) }
