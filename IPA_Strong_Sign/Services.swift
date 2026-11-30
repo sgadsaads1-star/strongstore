@@ -143,7 +143,7 @@ enum Keychain {
 
 // MARK: - خيارات التوقيع (مثل ESign)
 
-struct SignOptions {
+struct SignOptions: Codable, Equatable {
     var name = ""            // فارغ = بدون تغيير
     var version = ""
     var bundleID = ""
@@ -157,6 +157,18 @@ struct SignOptions {
     var injections: [URL] = [] // dylib أو deb
     var icon: URL?
     var deleteAfter = false
+
+    // خيارات إضافية (مثل KSign) — افتراضياتها من الإعدادات ← خيارات التوقيع
+    var rmURLSchemes = false   // إزالة URL Schemes
+    var forceLocalize = false  // فرض الاسم الجديد على كل اللغات
+    var adhoc = false          // توقيع Adhoc (بدون هوية — لـ TrollStore)
+    var liquidGlass = 0        // 0 بدون تغيير، 1 تفعيل، 2 تعطيل
+    var ppq = false            // حماية PPQ: لاحقة عشوائية للمعرّف
+    var proMotion = false      // 120Hz
+    var gameMode = false
+    var iPadFullScreen = false
+    var namePrefix = ""
+    var nameSuffix = ""
 
     var needsServerV2: Bool {
         !name.isEmpty || !version.isEmpty || !bundleID.isEmpty || !minOS.isEmpty || enableDocs || rmExtensions || rmWatch || rmUISD || rmProvision || !injections.isEmpty || icon != nil

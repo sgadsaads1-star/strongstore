@@ -36,7 +36,13 @@ enum OnDeviceSigner {
 
         stage("جارٍ فك الملف…")
         // بدون فحص CRC: الملف يتوقّع ويتغلّف من جديد، والفحص يبطّئ الفك كثير بالملفات الكبيرة
-        do { try fm.unzipItem(at: src, to: work, skipCRC32: true) } catch { throw AppError.message("تعذّر فتح ملف IPA.") }
+        do { try fm.unzipItem(at: src, to: work, skipCRC32: true) }
+        catch {
+            // محاولة ثانية بالطريقة العادية (مع فحص CRC) قبل ما نعتبره فشل
+            try? fm.removeItem(at: work); try? fm.createDirectory(at: work, withIntermediateDirectories: true)
+            do { try fm.unzipItem(at: src, to: work) }
+            catch { throw AppError.message("تعذّر فتح ملف IPA. الملف ممكن يكون تالف أو ناقص — نزّله مرة ثانية.") }
+        }
         let payload = work.appendingPathComponent("Payload", isDirectory: true)
         guard let appName = try? fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
             throw AppError.message("لا يحتوي ملف IPA على تطبيق.")
@@ -51,15 +57,16 @@ enum OnDeviceSigner {
         stage("جارٍ التوقيع…")
         var ok = false
         let started = Zsign.sign(appPath: app.path, provisionPath: profile.path, p12Path: p12.path,
-                                 p12Password: password, removeProvision: o.rmProvision) { ok = $0 }
+                                 p12Password: password, adhoc: o.adhoc, removeProvision: o.rmProvision) { ok = $0 }
         guard started, ok else { throw AppError.message("فشل التوقيع. تحقّق من الشهادة وكلمة المرور.") }
 
         stage("جارٍ إنشاء الملف الموقّع…")
         let out = signedDir.appendingPathComponent(UUID().uuidString + ".ipa")
         // معلومات التطبيق من الحزمة الموقّعة النهائية (تُستخدم بالـ manifest)
         try SignedIPAReader.write(appFolder: app, nextTo: out)
-        // بدون ضغط: أسرع بكثير على الجهاز، وiOS يثبّته عادي.
-        do { try fm.zipItem(at: payload, to: out, shouldKeepParent: true, compressionMethod: .none) }
+        // افتراضياً بدون ضغط: أسرع بكثير على الجهاز، وiOS يثبّته عادي (الإعدادات ← الأرشفة)
+        let method: CompressionMethod = ArchiveSettings.compress ? .deflate : .none
+        do { try fm.zipItem(at: payload, to: out, shouldKeepParent: true, compressionMethod: method) }
         catch {
             try? fm.removeItem(at: out); try? fm.removeItem(at: SignedIPAReader.sidecar(for: out))
             throw AppError.message("تعذّر إنشاء الملف الموقّع.")

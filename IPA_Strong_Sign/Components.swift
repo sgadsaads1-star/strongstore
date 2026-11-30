@@ -87,10 +87,10 @@ struct GetButton: View {
             }
         }
         .confirmationDialog("اختر طريقة التثبيت", isPresented: $menu, titleVisibility: .visible) {
-            Button("تحميل وتثبيت مباشر") { if let c = model.defaultCertificate { model.signCatalog(app, cert: c) } }
+            Button("تحميل وتثبيت مباشر") { if let c = model.defaultCertificate { model.signCatalog(app, cert: c, options: SignDefaults.current) } }
             Button("تحميل وتثبيت مكرر") {
                 if let c = model.defaultCertificate {
-                    var o = SignOptions(); o.bundleID = AppModel.duplicateID(app.bundleID)
+                    var o = SignDefaults.current; o.bundleID = AppModel.duplicateID(app.bundleID)
                     model.signCatalog(app, cert: c, options: o)
                 }
             }

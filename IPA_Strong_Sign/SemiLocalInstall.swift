@@ -308,6 +308,19 @@ final class InstallCenter: ObservableObject {
     @Published var fallbackPage: URL?
 
     private var sessions: [String: UUID] = [:]           // مفتاح المهمة → جلسة
+
+    /// معلومات إعادة التوقيع لما التثبيت يفشل بسبب تعارض (نفس المعرّف مثبت من شهادة ثانية)
+    struct RetryContext {
+        let p12: URL, profile: URL, password: String
+        let team: String
+        let rmProvision: Bool, adhoc: Bool
+        var attempts = 0
+    }
+    static let maxRetries = 3
+    private var retry: [String: RetryContext] = [:]
+    private var watchers: [String: Task<Void, Never>] = [:]
+
+    func setRetry(_ key: String, _ c: RetryContext) { retry[key] = c }
     private var timers: [UUID: Task<Void, Never>] = [:]
     private var background: [UUID: UIBackgroundTaskIdentifier] = [:]
     private let transfers = TransferCenter.shared
@@ -330,6 +343,8 @@ final class InstallCenter: ObservableObject {
                 try SemiLocalInstallLinks(sessionID: id, bundleID: info.bundleID, appName: info.name, bundleVersion: info.version, manifestHost: $0)
             }
             let size = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            // حالة التطبيق على الجهاز قبل التثبيت (حتى نعرف بعدين إذا تغيّرت)
+            let before = await Task.detached(priority: .utility) { DeviceApps.state(of: info.bundleID) }.value
 
             let session = LoopbackServer.Session(
                 file: file, size: size, page: "",
@@ -346,9 +361,10 @@ final class InstallCenter: ObservableObject {
                 },
                 onFinished: { [weak self] in
                     guard let self, self.sessions[key] == id else { return }
-                    // لا نكتب "تم التثبيت": ما عندنا تأكيد من الجهاز
-                    self.setStage(key, "تم التسليم لـ iOS — تحقق من الشاشة الرئيسية", progress: 1)
-                    self.schedule(id, key: key, after: 120, failMessage: nil)
+                    // "تم التثبيت" بس إذا الجهاز نفسه أكّد (watchInstall)
+                    self.setStage(key, "تم التسليم لـ iOS — جارٍ التثبيت…", progress: 1)
+                    self.schedule(id, key: key, after: 200, failMessage: nil)
+                    self.watchInstall(key: key, file: file, info: info, before: before)
                 }
             )
             beginBackground(id)
@@ -377,7 +393,93 @@ final class InstallCenter: ObservableObject {
         else { Notifier.post(title: title, body: "تم التوقيع. اضغط هنا للتثبيت.", installKey: key, file: file) }
     }
 
-    func cancel(_ key: String) { end(key); fallbackPage = nil }
+    func cancel(_ key: String) {
+        end(key); fallbackPage = nil
+        watchers.removeValue(forKey: key)?.cancel()
+        retry[key] = nil
+    }
+
+    // MARK: التأكد من التثبيت، وإعادة المحاولة كنسخة منفصلة
+
+    private enum Outcome { case installed, failed, unknown }
+
+    /// بعد ما iOS سحب الملف: نراقب سجل التطبيقات لحد ~150 ثانية
+    private func watchInstall(key: String, file: URL, info: SignedAppInfo, before: DeviceApps.State) {
+        watchers[key]?.cancel()
+        let team = retry[key]?.team ?? ""
+        watchers[key] = Task { [weak self] in
+            var outcome = Outcome.unknown
+            for _ in 0..<50 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { return }
+                let now = await Task.detached(priority: .utility) { DeviceApps.state(of: info.bundleID) }.value
+                if Self.landed(now, before: before, team: team, ourVersion: info.version) { outcome = .installed; break }
+            }
+            if outcome != .installed {
+                let now = await Task.detached(priority: .utility) { DeviceApps.state(of: info.bundleID) }.value
+                outcome = Self.failed(now, before: before, team: team, ourVersion: info.version) ? .failed : .unknown
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.watchers[key] = nil
+            switch outcome {
+            case .installed:
+                self.retry[key] = nil
+                self.transfers.update(key) { $0.stage = .installing("تم التثبيت ✓"); $0.progress = 1 }
+            case .failed:
+                await self.retryAsDuplicate(key: key, file: file, info: info)
+            case .unknown:
+                self.transfers.update(key) { $0.stage = .installing("تم التسليم لـ iOS — تحقق من الشاشة الرئيسية") }
+            }
+        }
+    }
+
+    nonisolated private static func landed(_ s: DeviceApps.State, before: DeviceApps.State, team: String, ourVersion: String) -> Bool {
+        guard case .installed(let i) = s else { return false }
+        if let t = i.team, !team.isEmpty { return t == team }
+        // الفريق غير معروف: نعتبره تثبّت إذا ما جان موجود، أو تغيّر إصداره
+        switch before {
+        case .absent: return true
+        case .installed(let b): return b.version != i.version || b.shortVersion != i.shortVersion
+        case .unknown: return i.version == ourVersion
+        }
+    }
+
+    nonisolated private static func failed(_ s: DeviceApps.State, before: DeviceApps.State, team: String, ourVersion: String) -> Bool {
+        switch s {
+        case .unknown: return false
+        case .absent: return before != .unknown
+        case .installed(let i):
+            if let t = i.team, !team.isEmpty { return t != team }
+            if case .installed(let b) = before { return b == i && b.version != ourVersion }
+            return false
+        }
+    }
+
+    /// iOS رفض التثبيت (نفس التطبيق مثبت من شهادة ثانية): نوقّع نسخة بمعرّف ثاني ونعيد — لحد 3 مرات
+    private func retryAsDuplicate(key: String, file: URL, info: SignedAppInfo) async {
+        guard var ctx = retry[key], ctx.attempts < Self.maxRetries else {
+            retry[key] = nil
+            transfers.update(key) { $0.stage = .installFailed("فشل التثبيت. احذف النسخة القديمة من التطبيق وحاول مرة ثانية.") }
+            return
+        }
+        ctx.attempts += 1
+        retry[key] = ctx
+        transfers.update(key) { $0.stage = .installing("التطبيق مثبت من مصدر ثاني — نثبّته كنسخة منفصلة (\(ctx.attempts)/\(Self.maxRetries))…"); $0.progress = 0 }
+
+        // أول محاولة: معرّف بديل ثابت (حتى التحديثات تستبدل نفس النسخة). بعدها: معرّف جديد كل مرة
+        let newID = ctx.attempts == 1 ? DeviceApps.duplicateID(for: info.bundleID) : AppModel.duplicateID(info.bundleID)
+        var o = SignOptions()
+        o.bundleID = newID; o.rmProvision = ctx.rmProvision; o.adhoc = ctx.adhoc
+        do {
+            let signed = try await OnDeviceSigner.sign(ipa: file, p12: ctx.p12, profile: ctx.profile, password: ctx.password,
+                                                       options: o, originalBundle: info.bundleID) { _ in }
+            transfers.update(key) { $0.signedFile = signed }
+            await install(key: key, signedIPA: signed)
+        } catch {
+            retry[key] = nil
+            transfers.update(key) { $0.stage = .installFailed(error.localizedDescription) }
+        }
+    }
 
     // MARK: داخلي
 

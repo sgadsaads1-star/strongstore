@@ -11,13 +11,39 @@ enum IPAPatcher {
         if o.rmWatch { for d in ["Watch", "com.apple.WatchPlaceholder"] { try? fm.removeItem(at: app.appendingPathComponent(d)) } }
 
         let mainPlist = app.appendingPathComponent("Info.plist")
+        var finalName: String?
         try editPlist(mainPlist) { d in
             if !o.bundleID.isEmpty { d["CFBundleIdentifier"] = o.bundleID }
-            if !o.name.isEmpty { d["CFBundleDisplayName"] = o.name; d["CFBundleName"] = o.name }
+            // الاسم: الجديد أو الحالي، مع البادئة واللاحقة
+            let current = (d["CFBundleDisplayName"] as? String) ?? (d["CFBundleName"] as? String) ?? ""
+            let base = o.name.isEmpty ? current : o.name
+            let full = o.namePrefix + base + o.nameSuffix
+            if !full.isEmpty, full != current || !o.name.isEmpty {
+                d["CFBundleDisplayName"] = full; d["CFBundleName"] = full; finalName = full
+            }
+            if o.rmURLSchemes { d.removeValue(forKey: "CFBundleURLTypes") }
+            if o.liquidGlass == 1 { d["UIDesignRequiresCompatibility"] = false }
+            if o.liquidGlass == 2 { d["UIDesignRequiresCompatibility"] = true }
+            if o.proMotion { d["CADisableMinimumFrameDurationOnPhone"] = true }
+            if o.gameMode { d["GCSupportsGameMode"] = true }
+            if o.iPadFullScreen { d["UIRequiresFullScreen"] = true }
             if !o.version.isEmpty { d["CFBundleShortVersionString"] = o.version }
             if o.enableDocs { d["UIFileSharingEnabled"] = true; d["LSSupportsOpeningDocumentsInPlace"] = true; d["UISupportsDocumentBrowser"] = true }
             if o.rmUISD { d.removeValue(forKey: "UISupportedDevices") }
             if !o.minOS.isEmpty { d["MinimumOSVersion"] = o.minOS }
+        }
+
+        // فرض الاسم على كل اللغات: InfoPlist.strings ممكن يغطي على الاسم الجديد
+        if o.forceLocalize || !o.name.isEmpty || !o.namePrefix.isEmpty || !o.nameSuffix.isEmpty, let finalName {
+            let lprojs = (try? fm.contentsOfDirectory(at: app, includingPropertiesForKeys: nil)) ?? []
+            for dir in lprojs where dir.pathExtension == "lproj" {
+                let strings = dir.appendingPathComponent("InfoPlist.strings")
+                guard fm.fileExists(atPath: strings.path) else { continue }
+                try? editPlist(strings) { d in
+                    if o.forceLocalize || d["CFBundleDisplayName"] != nil { d["CFBundleDisplayName"] = finalName }
+                    if o.forceLocalize || d["CFBundleName"] != nil { d["CFBundleName"] = finalName }
+                }
+            }
         }
 
         // المعرّفات الداخلية (الإضافات وتطبيق الساعة) لازم تبدأ بالمعرّف الجديد وإلا التثبيت يفشل
@@ -46,7 +72,8 @@ enum IPAPatcher {
             throw AppError.message("Info.plist غير صالح.")
         }
         change(&dict)
-        let out = try PropertyListSerialization.data(fromPropertyList: dict, format: format == .openStep ? .xml : format, options: 0)
+        // ملفات .strings النصية (OpenStep) تنكتب binary — iOS يقبلها
+        let out = try PropertyListSerialization.data(fromPropertyList: dict, format: format == .openStep ? .binary : format, options: 0)
         try out.write(to: url, options: .atomic)
     }
 }

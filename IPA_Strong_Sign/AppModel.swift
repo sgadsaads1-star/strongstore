@@ -66,6 +66,7 @@ final class AppModel: ObservableObject {
         transfers.onDownloaded = { [weak self] key, file in self?.finishDownload(key: key, file: file) }
         transfers.restore()
         cleanupSignedFiles()
+        loadJournalAndResume()
     }
 
     // MARK: حفظ
@@ -328,10 +329,49 @@ final class AppModel: ObservableObject {
 
     // MARK: التوقيع (على الجهاز — zsign)
     /// نسخة وحدة من عملية التوقيع (الأصل أو نسخة مستنسخة)
-    struct Variant { let key: String; let title: String; let options: SignOptions }
-    /// تنزيلات تنتظر التوقيع على الجهاز
-    private struct Prep { let variants: [Variant]; let cert: Certificate; let icon: URL?; let bundleID: String; let localID: UUID?; let install: Bool }
-    private var pendingPrep: [String: Prep] = [:]
+    struct Variant: Codable { let key: String; let title: String; let options: SignOptions }
+    /// تنزيلات تنتظر التوقيع على الجهاز (تنحفظ على القرص: إذا التنزيل خلص والتطبيق مسكّر، التوقيع يكمل)
+    private struct Prep: Codable { let variants: [Variant]; let cert: Certificate; let icon: URL?; let bundleID: String; let localID: UUID?; let install: Bool }
+    private var pendingPrep: [String: Prep] = [:] { didSet { saveJournal() } }
+
+    /// توقيعات بدت وما خلصت (iOS سكّر التطبيق بالنص) — تكمل تلقائياً من ينفتح التطبيق
+    private struct PendingSign: Codable {
+        let variant: Variant; let source: String; let deleteSource: Bool
+        let certID: UUID; let icon: URL?; let bundleID: String; let localID: UUID?; let install: Bool
+    }
+    private var pendingSigns: [PendingSign] = [] { didSet { saveJournal() } }
+    private struct Journal: Codable { var prep: [String: Prep]; var signs: [PendingSign] }
+    private var journalURL: URL { docs.appendingPathComponent("sign-journal.json") }
+    private var journalLoaded = false
+
+    private func saveJournal() {
+        guard journalLoaded else { return }
+        if let d = try? JSONEncoder().encode(Journal(prep: pendingPrep, signs: pendingSigns)) {
+            try? d.write(to: journalURL, options: .atomic)
+        }
+    }
+
+    /// يرجّع التنزيلات والتوقيعات اللي انقطعت، ويكمل التوقيع
+    private func loadJournalAndResume() {
+        if let d = try? Data(contentsOf: journalURL), let j = try? JSONDecoder().decode(Journal.self, from: d) {
+            pendingPrep = j.prep
+            pendingSigns = j.signs
+        }
+        journalLoaded = true
+        let resumable = pendingSigns
+        guard !resumable.isEmpty else { return }
+        for p in resumable {
+            guard FileManager.default.fileExists(atPath: p.source),
+                  let cert = certificates.first(where: { $0.id == p.certID }) else {
+                pendingSigns.removeAll { $0.variant.key == p.variant.key }; continue
+            }
+            signVariants([p.variant], file: URL(fileURLWithPath: p.source), deleteFile: p.deleteSource, cert: cert,
+                         icon: p.icon, bundleID: p.bundleID, localID: p.localID, install: p.install)
+        }
+        flash("نكمل التوقيع اللي انقطع…")
+    }
+    /// الشهادة المستخدمة لكل مهمة (لإعادة التوقيع إذا التثبيت فشل)
+    private var signingCert: [String: UUID] = [:]
 
     /// يوقّع (ويستنسخ إذا clones > 0). كل نسخة مهمة منفصلة.
     /// التطبيق والشهادة وكلمة السر ما يطلعون من الجهاز.
@@ -340,6 +380,9 @@ final class AppModel: ObservableObject {
         guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("معرّف الحزمة غير متوفر لهذا التطبيق"); return }
         let doInstall = install ?? autoInstall
         UpdateWatcher.remember(bundleID: bundleID)
+        var options = options
+        // حماية PPQ: لاحقة عشوائية ثابتة لكل تطبيق (حتى التحديث يستبدل نفس النسخة، مو يضيف وحدة جديدة)
+        if options.ppq, options.bundleID.isEmpty, !bundleID.isEmpty { options.bundleID = Self.ppqID(bundleID) }
         var variants: [Variant] = []
         for n in 0...max(0, clones) {
             var o = options
@@ -380,6 +423,13 @@ final class AppModel: ObservableObject {
         let (p12, prof) = certFiles(cert)
         let password = Keychain.get(cert.id.uuidString)
         for v in variants {
+            signingCert[v.key] = cert.id
+            pendingSigns.removeAll { $0.variant.key == v.key }
+            pendingSigns.append(PendingSign(variant: v, source: file.path, deleteSource: deleteFile, certID: cert.id,
+                                            icon: icon, bundleID: bundleID, localID: localID, install: install))
+        }
+        let team = cert.appIDPrefix
+        for v in variants {
             var j = Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .signing)
             j.signingNote = "بالانتظار…"
             transfers.upsert(j)
@@ -387,29 +437,49 @@ final class AppModel: ObservableObject {
         let bg = BackgroundTime.begin("sign")
         Task {
             defer { BackgroundTime.end(bg) }
-            for v in variants {
+            for var v in variants {
                 do {
                     let key = v.key
+                    // نفس التطبيق مثبت من شهادة ثانية؟ iOS راح يرفض — نوقّعه كنسخة منفصلة من البداية
+                    let target = v.options.bundleID.isEmpty ? bundleID : v.options.bundleID
+                    if install, !v.options.adhoc, await Task.detached(priority: .utility, operation: { DeviceApps.conflicts(target, ourTeam: team) }).value {
+                        var o = v.options; o.bundleID = DeviceApps.duplicateID(for: target)
+                        v = Variant(key: v.key, title: v.title, options: o)
+                    }
                     let signed = try await OnDeviceSigner.sign(
                         ipa: file, p12: p12, profile: prof, password: password,
                         options: v.options, originalBundle: bundleID
                     ) { note in
                         DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .signing; $0.signingNote = note } }
                     }
+                    pendingSigns.removeAll { $0.variant.key == key }
                     finishSign(v, signed: signed, localID: localID, install: install)
                 } catch {
+                    pendingSigns.removeAll { $0.variant.key == v.key }
                     transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) }
                     Notifier.post(title: v.title, body: error.localizedDescription)
                 }
             }
-            if deleteFile { try? FileManager.default.removeItem(at: file) }
+            // الملف المنزّل ينحذف بس إذا ماكو توقيع ثاني ينتظره
+            if deleteFile, !pendingSigns.contains(where: { $0.source == file.path }) {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
     }
 
     private func finishSign(_ v: Variant, signed: URL, localID: UUID?, install: Bool) {
         transfers.update(v.key) { $0.stage = .done; $0.progress = 1; $0.signingNote = nil; $0.signedFile = signed }
         if v.options.deleteAfter, let id = localID, let app = library.first(where: { $0.id == id }) { remove(app) }
-        if install { InstallCenter.shared.installOrNotify(key: v.key, title: v.title, signedIPA: signed) }
+        if install {
+            if let c = certificates.first(where: { $0.id == signingCert[v.key] }) {
+                let (p12, prof) = certFiles(c)
+                InstallCenter.shared.setRetry(v.key, .init(p12: p12, profile: prof, password: Keychain.get(c.id.uuidString),
+                                                           team: v.options.adhoc ? "" : c.appIDPrefix,
+                                                           rmProvision: v.options.rmProvision, adhoc: v.options.adhoc))
+            }
+            InstallCenter.shared.installOrNotify(key: v.key, title: v.title, signedIPA: signed)
+        }
+        signingCert[v.key] = nil
     }
 
     /// يحذف الملفات الموقّعة القديمة (أكثر من يوم)
@@ -422,17 +492,27 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func signCatalog(_ a: CatalogApp, cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, install: Bool? = nil) {
+    func signCatalog(_ a: CatalogApp, cert: Certificate, options: SignOptions = SignDefaults.current, clones: Int = 0, install: Bool? = nil) {
         guard let u = a.downloadURL else { flash("رابط التطبيق غير متوفر"); return }
         sign(key: a.id, title: a.name, icon: a.iconURL, source: .remote(u), bundleID: a.bundleID, version: a.version, cert: cert, options: options, clones: clones, install: install)
     }
-    func signLocal(_ a: LocalApp, cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, install: Bool? = nil) {
+    func signLocal(_ a: LocalApp, cert: Certificate, options: SignOptions = SignDefaults.current, clones: Int = 0, install: Bool? = nil) {
         sign(key: a.id.uuidString, title: a.name, icon: nil, source: .local(fileURL(a)), bundleID: a.bundleID, version: a.version,
              cert: cert, options: options, clones: clones, localID: a.id, install: install)
     }
 
+    nonisolated static func ppqID(_ bundle: String) -> String {
+        var map = UserDefaults.standard.dictionary(forKey: "ppqSuffixes") as? [String: String] ?? [:]
+        if let s = map[bundle] { return bundle + "." + s }
+        let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        let s = String((0..<5).map { _ in chars.randomElement()! })
+        map[bundle] = s
+        UserDefaults.standard.set(map, forKey: "ppqSuffixes")
+        return bundle + "." + s
+    }
+
     /// "تثبيت مكرر": يضيف حرفين/رقمين عشوائيين للمعرّف حتى تنثبت النسخة جنب الأصلية
-    static func duplicateID(_ bundle: String) -> String {
+    nonisolated static func duplicateID(_ bundle: String) -> String {
         let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
         return bundle + String((0..<2).map { _ in chars.randomElement()! })
     }

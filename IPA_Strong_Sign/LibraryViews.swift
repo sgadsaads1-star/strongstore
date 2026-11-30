@@ -427,8 +427,8 @@ struct SettingsView: View {
                 } header: { Text("المصادر") }
 
                 Section {
-                    LabeledContent("التوقيع", value: "على الجهاز")
-                    LabeledContent("التثبيت", value: "Semi-Local · 127.0.0.1:8080")
+                    NavigationLink { SignDefaultsView() } label: { Label("خيارات التوقيع", systemImage: "slider.horizontal.3") }
+                    NavigationLink { ArchiveSettingsView() } label: { Label("الأرشفة والتثبيت", systemImage: "archivebox") }
                     Picker("الشهادة الافتراضية", selection: $model.defaultCertID) {
                         Text("بدون").tag(UUID?.none)
                         ForEach(model.certificates) { Text($0.name).tag(UUID?.some($0.id)) }

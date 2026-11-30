@@ -70,7 +70,7 @@ struct SignSheet: View {
 
     private func reset() {
         name = origName; version = origVersion; bundle = origBundle; clones = 0
-        o = SignOptions(); iconPreview = nil; photo = nil
+        o = SignDefaults.current; iconPreview = nil; photo = nil
         install = model.autoInstall
         certID = model.defaultCertificate?.id
     }
@@ -228,6 +228,12 @@ struct SignSheet: View {
             toggle("إزالة قيود الأجهزة", "حذف UISupportedDevices لدعم أجهزة أكثر", $o.rmUISD)
             Divider()
             toggle("إزالة ملف التضمين", "عدم وضع ملف البروفايل داخل التطبيق الموقّع", $o.rmProvision)
+            Divider()
+            toggle("إزالة URL Scheme", "حذف روابط فتح التطبيق من تطبيقات ثانية", $o.rmURLSchemes)
+            Divider()
+            toggle("ProMotion و GameMode", "120Hz ووضع الألعاب", Binding(get: { o.proMotion && o.gameMode }, set: { o.proMotion = $0; o.gameMode = $0 }))
+            Divider()
+            toggle("حماية PPQ", "لاحقة عشوائية للمعرّف (نسخة منفصلة)", $o.ppq)
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
