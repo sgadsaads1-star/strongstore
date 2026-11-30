@@ -267,9 +267,15 @@ struct SigningView: View {
                 Label("توقيع التطبيق — غير متاح حالياً", systemImage: "checkmark.seal.fill")
                     .frame(maxWidth: .infinity).padding(16)
             }
-            .buttonStyle(.borderedProminent).disabled(true)
+            .buttonStyle(.bordered).disabled(true)
             Text("هذه النسخة لا تحتوي محرك توقيع ولا تتصل بسيرفر Zsign. لن تُرسل ملفاتك لأي خادم.")
                 .font(.footnote).foregroundStyle(Theme.muted)
+            Panel {
+                Label("التثبيت (Semi-Local)", systemImage: "arrow.down.app").font(.headline)
+                Text("يُثبّت ملف IPA موقّعاً مسبقاً مباشرة من جهازك عبر 127.0.0.1:8080. الملف لا يغادر الآيفون؛ فقط اسم التطبيق والمعرّف والإصدار يُرسلون لـ api.palera.in لتوليد الـ manifest.")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+                InstallPanel(signedIPA: store.files.first { $0.id == selectedID }.map { store.url(for: $0) })
+            }
         }
     }
 }
