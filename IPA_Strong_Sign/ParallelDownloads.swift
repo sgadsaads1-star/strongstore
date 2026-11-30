@@ -27,7 +27,20 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     private var states: [String: State] = [:]
     private struct Running { let key: String; let part: Int; let fh: FileHandle; var ok = false }
     private var running: [Int: Running] = [:]          // taskIdentifier → جزء
-    private var retries: [String: Int] = [:]           // "key#part" → عدد المحاولات
+    private var retries: [String: Int] = [:]           // "key#part" → محاولات متتالية بدون تقدّم
+    private var attemptStart: [String: Int64] = [:]    // "key#part" → النقطة اللي بدت منها آخر محاولة
+    private var shown: [String: Double] = [:]          // آخر نسبة انعرضت (ما ترجع لورا)
+    static let maxStalledRetries = 12
+
+    /// يحسب محاولة فاشلة: إذا الجزء تقدّم من آخر محاولة، العدّاد يرجع صفر (الشبكة بطيئة مو مقطوعة)
+    private func countFailure(_ key: String, _ i: Int, pos: Int64) -> Int {
+        let rk = "\(key)#\(i)"
+        if let s = attemptStart[rk], pos > s { retries[rk] = 0 }
+        attemptStart[rk] = pos
+        let n = (retries[rk] ?? 0) + 1
+        retries[rk] = n
+        return n
+    }
     private var lastReport: [String: TimeInterval] = [:]
     private var lastPersist: TimeInterval = 0
     /// تقدّم الأجزاء اللي تنزل بجلسة الخلفية (مفتاح → جزء → بايتات)
@@ -37,7 +50,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     private lazy var session: URLSession = {
         let c = URLSessionConfiguration.default
         c.httpMaximumConnectionsPerHost = Self.maxConnections
-        c.timeoutIntervalForRequest = 60
+        c.timeoutIntervalForRequest = 120
         c.timeoutIntervalForResource = 60 * 60 * 6
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.urlCache = nil
@@ -157,16 +170,14 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             if st.parts.allSatisfy(\.isDone) { finish(r.key) }
             return
         }
-        // الجزء ما كمل: نعيد من نفس النقطة (لحد 5 مرات لكل جزء)
-        let rk = "\(r.key)#\(r.part)"
-        let n = (retries[rk] ?? 0) + 1
-        retries[rk] = n
+        // الجزء ما كمل: نكمل من نفس النقطة (البيانات المنكتبة ما تضيع)
+        let n = countFailure(r.key, r.part, pos: st.parts[r.part].pos)
         if !r.ok && n == 1 && st.downloaded == 0 && running.values.allSatisfy({ $0.key != r.key || !$0.ok }) {
             // السيرفر رفض Range من البداية → نرجع للتنزيل العادي
             fallbackToSingle(r.key); return
         }
-        if n <= 5 {
-            q.asyncAfter(deadline: .now() + Double(n)) { [weak self] in self?.launch(r.key, part: r.part) }
+        if n <= Self.maxStalledRetries {
+            q.asyncAfter(deadline: .now() + Double(min(n, 10))) { [weak self] in self?.launch(r.key, part: r.part) }
         } else {
             fail(r.key, (error as NSError?)?.localizedDescription ?? "انقطع التنزيل")
         }
@@ -179,14 +190,15 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         // نحفظ التقدّم كل ثانيتين: إذا iOS سكّر التطبيق، يكمل من هنا مو من الصفر
         if now - lastPersist >= 2 { lastPersist = now; persist() }
         let inFlight = bgWritten[key]?.values.reduce(0, +) ?? 0
-        let p = min(1, Double(st.downloaded + inFlight) / Double(max(1, st.total)))
+        let p = max(shown[key] ?? 0, min(1, Double(st.downloaded + inFlight) / Double(max(1, st.total))))
+        shown[key] = p
         DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .downloading; $0.progress = p } }
     }
 
     // MARK: النهاية
 
     private func finish(_ key: String) {
-        bgWritten[key] = nil
+        bgWritten[key] = nil; shown[key] = nil
         guard let st = states.removeValue(forKey: key) else { return }
         persist()
         retries = retries.filter { !$0.key.hasPrefix(key + "#") }
@@ -247,6 +259,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
 
     /// التطبيق راح للخلفية: الأجزاء الباقية تنتقل لجلسة الخلفية مالت iOS (تكمل حتى لو التطبيق انسد)
     private func moveToBackground() {
+        // التطبيق يبقى شغال بالخلفية (KeepAlive): نكمل بالاتصال المباشر — أسرع، وما يضيع شي إذا انقطع اتصال
+        if KeepAlive.shared.isActive { return }
         let bg = BackgroundTime.begin("parallel-handoff")
         // متزامن: الطلبات لازم تنعمل قبل ما يصير التطبيق بالخلفية
         q.sync { [self] in
@@ -269,8 +283,11 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     func backgroundPartFinished(key: String, part i: Int, file: URL, response: URLResponse?) {
         q.sync {
             guard var st = states[key], i < st.parts.count else { return }
+            // بعد الاستئناف، الرد الأخير يبدأ من نقطة أبعد — المهم الملف فيه الجزء كامل من pos لـ end
+            let size = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value ?? -1
             guard let http = response as? HTTPURLResponse, http.statusCode == 206,
-                  Self.rangeStart(http) == st.parts[i].pos,
+                  let start = Self.rangeStart(http), start >= st.parts[i].pos, start <= st.parts[i].end,
+                  size == st.parts[i].end - st.parts[i].pos + 1,
                   let src = try? FileHandle(forReadingFrom: file),
                   let dst = FileHandle(forWritingAtPath: st.target) else {
                 backgroundPartFailed(key: key, part: i); return
@@ -304,12 +321,18 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         }
     }
 
-    /// جزء فشل بجلسة الخلفية: نعيد طلبه من نفس النقطة
-    func backgroundPartFailed(key: String, part i: Int) {
+    /// جزء فشل بجلسة الخلفية: يكمل من نفس النقطة (resume data) إذا ممكن، وإلا يعيد طلبه
+    func backgroundPartFailed(key: String, part i: Int, resumeData: Data? = nil) {
         q.async { [self] in
             guard let st = states[key], i < st.parts.count, !st.parts[i].isDone else { return }
-            let rk = "\(key)#\(i)"; let n = (retries[rk] ?? 0) + 1; retries[rk] = n
-            guard n <= 5 else { fail(key, "انقطع التنزيل"); return }
+            let inFlight = bgWritten[key]?[i] ?? 0
+            let n = countFailure(key, i, pos: st.parts[i].pos + inFlight)
+            guard n <= Self.maxStalledRetries else { fail(key, "انقطع التنزيل"); return }
+            if let resumeData {
+                transfers.backgroundPartResume(resumeData, key: key, title: st.title, icon: st.icon, part: i)
+                return
+            }
+            bgWritten[key]?[i] = nil
             var r = URLRequest(url: st.url)
             r.setValue("bytes=\(st.parts[i].pos)-\(st.parts[i].end)", forHTTPHeaderField: "Range")
             transfers.backgroundPart(r, key: key, title: st.title, icon: st.icon, part: i)

@@ -130,6 +130,8 @@ final class KeepAlive {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var wanted = false
+    /// الصوت الصامت شغال فعلاً (التطبيق ما راح يتوقف بالخلفية)
+    var isActive: Bool { engine?.isRunning == true }
     private var observer: NSObjectProtocol?
 
     func set(_ on: Bool) {

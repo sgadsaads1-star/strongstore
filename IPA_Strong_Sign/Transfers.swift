@@ -130,6 +130,8 @@ final class TransferCenter: NSObject, ObservableObject {
     }
 
     private func moveForegroundDownloadsToBackground() {
+        // التطبيق يبقى شغال (KeepAlive): التنزيل المباشر يكمل بسرعته
+        if KeepAlive.shared.isActive { return }
         let bg = BackgroundTime.begin("download-handoff")
         foreground.getAllTasks { tasks in
             let downloads = tasks.compactMap { $0 as? URLSessionDownloadTask }.filter { $0.state == .running }
@@ -214,6 +216,14 @@ final class TransferCenter: NSObject, ObservableObject {
     /// جزء من تنزيل متوازي ينتقل لجلسة الخلفية
     func backgroundPart(_ request: URLRequest, key: String, title: String, icon: String?, part: Int) {
         let task = session.downloadTask(with: request)
+        task.taskDescription = Self.encode(TaskMeta(key: key, kind: .download, title: title, icon: icon, part: part))
+        task.priority = URLSessionTask.highPriority
+        task.resume()
+    }
+
+    /// جزء متوازي يكمل من resume data
+    func backgroundPartResume(_ data: Data, key: String, title: String, icon: String?, part: Int) {
+        let task = session.downloadTask(withResumeData: data)
         task.taskDescription = Self.encode(TaskMeta(key: key, kind: .download, title: title, icon: icon, part: part))
         task.priority = URLSessionTask.highPriority
         task.resume()
@@ -332,7 +342,9 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         if let body = meta.body { try? FileManager.default.removeItem(atPath: body) }
         if let part = meta.part {
             if let error, (error as NSError).code != NSURLErrorCancelled {
-                ParallelDownloads.shared.backgroundPartFailed(key: meta.key, part: part)
+                // iOS يعطي resume data: الجزء يكمل من نفس النقطة بدل ما يبدي من جديد
+                let rd = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+                ParallelDownloads.shared.backgroundPartFailed(key: meta.key, part: part, resumeData: rd)
             }
             return
         }
