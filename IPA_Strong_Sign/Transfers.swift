@@ -102,7 +102,7 @@ final class TransferCenter: NSObject, ObservableObject {
         c.allowsCellularAccess = true
         c.allowsExpensiveNetworkAccess = true
         c.allowsConstrainedNetworkAccess = true
-        c.httpMaximumConnectionsPerHost = 6
+        c.httpMaximumConnectionsPerHost = 8
         c.timeoutIntervalForResource = 60 * 60 * 6
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
     }()
@@ -123,7 +123,8 @@ final class TransferCenter: NSObject, ObservableObject {
     /// لما التطبيق يروح للخلفية: التنزيلات العادية تنتقل لجلسة الخلفية من نفس النقطة (resume data)
     func observeBackgroundHandoff() {
         guard handoffObserver == nil else { return }
-        handoffObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        // willResignActive: ننقل قبل ما يصير التطبيق بالخلفية، وإلا iOS يأجّل التنزيل
+        handoffObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.moveForegroundDownloadsToBackground()
         }
     }
@@ -274,6 +275,11 @@ final class TransferCenter: NSObject, ObservableObject {
 
 extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        // جزء من تنزيل متوازي: التقدّم ينجمع مع باقي الأجزاء
+        if let meta = Self.meta(downloadTask), let part = meta.part {
+            ParallelDownloads.shared.backgroundProgress(key: meta.key, part: part, written: totalBytesWritten)
+            return
+        }
         guard totalBytesExpectedToWrite > 0 else {
             // السيرفر ما يرسل الحجم: نعرض الميغابايتات بدل نسبة ثابتة على ٠٪
             guard let meta = Self.meta(downloadTask) else { return }

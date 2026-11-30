@@ -30,6 +30,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     private var retries: [String: Int] = [:]           // "key#part" → عدد المحاولات
     private var lastReport: [String: TimeInterval] = [:]
     private var lastPersist: TimeInterval = 0
+    /// تقدّم الأجزاء اللي تنزل بجلسة الخلفية (مفتاح → جزء → بايتات)
+    private var bgWritten: [String: [Int: Int64]] = [:]
     private static let defaultsKey = "parallelDownloads"
 
     private lazy var session: URLSession = {
@@ -49,7 +51,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         super.init()
         if let d = UserDefaults.standard.data(forKey: Self.defaultsKey),
            let s = try? JSONDecoder().decode([String: State].self, from: d) { states = s }
-        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        // ننقل للخلفية لحظة ما يبدأ التطبيق يطلع (willResignActive)، مو بعد ما يصير بالخلفية:
+        // iOS يأجّل أي تنزيل ينطلب والتطبيق بالخلفية (يعتبره "غير مستعجل") — وهذا اللي جان يوقّف التنزيل
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.moveToBackground()
         }
     }
@@ -165,13 +169,15 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         lastReport[key] = now
         // نحفظ التقدّم كل ثانيتين: إذا iOS سكّر التطبيق، يكمل من هنا مو من الصفر
         if now - lastPersist >= 2 { lastPersist = now; persist() }
-        let p = Double(st.downloaded) / Double(max(1, st.total))
+        let inFlight = bgWritten[key]?.values.reduce(0, +) ?? 0
+        let p = min(1, Double(st.downloaded + inFlight) / Double(max(1, st.total)))
         DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .downloading; $0.progress = p } }
     }
 
     // MARK: النهاية
 
     private func finish(_ key: String) {
+        bgWritten[key] = nil
         guard let st = states.removeValue(forKey: key) else { return }
         persist()
         retries = retries.filter { !$0.key.hasPrefix(key + "#") }
@@ -222,7 +228,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     /// التطبيق راح للخلفية: الأجزاء الباقية تنتقل لجلسة الخلفية مالت iOS (تكمل حتى لو التطبيق انسد)
     private func moveToBackground() {
         let bg = BackgroundTime.begin("parallel-handoff")
-        q.async { [self] in
+        // متزامن: الطلبات لازم تنعمل قبل ما يصير التطبيق بالخلفية
+        q.sync { [self] in
             defer { BackgroundTime.end(bg) }
             for key in states.keys where !(states[key]?.inBackground ?? true) {
                 states[key]?.inBackground = true
@@ -261,8 +268,18 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             } catch { return }
             st.parts[i].pos = pos
             states[key] = st
+            bgWritten[key]?[i] = nil
             persist()
             if st.parts.allSatisfy(\.isDone) { finish(key) }
+        }
+    }
+
+    /// تقدّم جزء بجلسة الخلفية — حتى النسبة تبقى تتحرك
+    func backgroundProgress(key: String, part i: Int, written: Int64) {
+        q.async { [self] in
+            guard let st = states[key] else { return }
+            bgWritten[key, default: [:]][i] = written
+            report(key, st)
         }
     }
 
