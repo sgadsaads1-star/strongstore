@@ -128,7 +128,10 @@ final class AppModel: ObservableObject {
         }.value
         let failed = urls.count - built.3
         if built.0.isEmpty { loadError = "تعذّر تحميل المصدر. تحقّق من الاتصال وأعد المحاولة." }
-        else { catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date() }
+        else {
+            catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date()
+            UpdateWatcher.compare(built.0.map { .init(bundleID: $0.bundleID, name: $0.name, version: $0.version) })
+        }
         if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من المصادر") }
         Task { await checkServer() }
     }
@@ -224,7 +227,7 @@ final class AppModel: ObservableObject {
                     return
                 }
                 self.transfers.update(key) { $0.stage = .done; $0.progress = 1; $0.title = added.name }
-                Notifier.post(title: added.name, body: "اكتمل التنزيل وأُضيف إلى المكتبة")
+                UpdateWatcher.remember(bundleID: added.bundleID)
                 self.flash("أُضيف \(added.name) إلى المكتبة")
                 Task { try? await Task.sleep(nanoseconds: 5_000_000_000); if self.transfers.job(key)?.stage == .done { self.transfers.dismiss(key) } }
                 _ = title
@@ -308,6 +311,7 @@ final class AppModel: ObservableObject {
               cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, localID: UUID? = nil, install: Bool? = nil) {
         guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("معرّف الحزمة غير متوفر لهذا التطبيق"); return }
         let doInstall = install ?? autoInstall
+        UpdateWatcher.remember(bundleID: bundleID)
         var variants: [Variant] = []
         for n in 0...max(0, clones) {
             var o = options
@@ -350,7 +354,9 @@ final class AppModel: ObservableObject {
         let req = SignRequest(source: source, bundleID: bundleID, version: version, title: title, p12: p12, profile: prof,
                               password: Keychain.get(cert.id.uuidString), options: v.options)
         transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .uploading))
+        let bg = BackgroundTime.begin("sign-prep")
         Task.detached(priority: .userInitiated) { [server] in
+            defer { BackgroundTime.end(bg) }
             do {
                 let boundary = "IPAStrong-\(UUID().uuidString)"
                 let body = try Signer.buildBody(req, boundary: boundary)
@@ -367,7 +373,9 @@ final class AppModel: ObservableObject {
     private func patchAndUpload(_ v: Variant, file: URL, deleteFile: Bool, bundleID: String, version: String, icon: URL?, cert: Certificate, completion: (() -> Void)? = nil) {
         transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .preparing))
         let o = v.options
+        let bg = BackgroundTime.begin("patch")
         Task.detached(priority: .userInitiated) {
+            defer { BackgroundTime.end(bg) }
             do {
                 let patched = try IPAPatcher.patch(file, options: o, originalBundle: bundleID)
                 if deleteFile { try? FileManager.default.removeItem(at: file) }

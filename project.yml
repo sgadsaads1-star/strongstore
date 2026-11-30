@@ -23,6 +23,8 @@ targets:
     info:
       path: IPA_Strong_Sign/Info.plist
       properties:
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.ipastrong.sign.refresh]
         CFBundleDocumentTypes:
           - CFBundleTypeName: iOS App
             LSHandlerRank: Alternate

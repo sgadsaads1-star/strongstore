@@ -360,6 +360,8 @@ struct SettingsView: View {
     @State private var checking = false
     @State private var confirmClear = false
     @AppStorage("appearance") private var appearance = Appearance.system.rawValue
+    @State private var notifyNew = UpdateWatcher.notifyNew
+    @State private var notifyUpd = UpdateWatcher.notifyUpdates
 
     private func addSource(_ raw: String) {
         let s = raw.trimmingCharacters(in: .whitespaces)
@@ -432,6 +434,11 @@ struct SettingsView: View {
                     }
                     Toggle("التثبيت تلقائيًا بعد التوقيع", isOn: $model.autoInstall)
                 } header: { Text("التوقيع") }
+
+                Section("الإشعارات") {
+                    Toggle("التطبيقات الجديدة", isOn: Binding(get: { notifyNew }, set: { notifyNew = $0; UpdateWatcher.notifyNew = $0; if $0 { Notifier.requestPermission() } }))
+                    Toggle("تحديثات التطبيقات", isOn: Binding(get: { notifyUpd }, set: { notifyUpd = $0; UpdateWatcher.notifyUpdates = $0; if $0 { Notifier.requestPermission() } }))
+                }
 
                 Section("المظهر") {
                     Picker("المظهر", selection: $appearance) {

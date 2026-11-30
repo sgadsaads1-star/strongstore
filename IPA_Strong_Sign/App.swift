@@ -6,6 +6,7 @@ struct IPAStrongApp: App {
     @StateObject private var model = AppModel()
     @StateObject private var transfers = TransferCenter.shared
     @AppStorage("appearance") private var appearance = Appearance.system.rawValue
+    @Environment(\.scenePhase) private var phase
 
     init() {
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 400 << 20)
@@ -38,7 +39,11 @@ struct IPAStrongApp: App {
                 .environment(\.locale, Locale(identifier: "ar"))
                 .preferredColorScheme(Appearance(rawValue: appearance)?.scheme)
                 .tint(Theme.accent)
-                .task { await model.refresh() }
+                .task { Notifier.requestPermission(); await model.refresh() }
+                .onChange(of: phase) { p in
+                    if p == .background { UpdateWatcher.schedule() }
+                    if p == .active, model.lastUpdated.map({ Date().timeIntervalSince($0) > 600 }) ?? false { Task { await model.refresh() } }
+                }
                 .onOpenURL { url in
                     // "فتح بواسطة IPA Strong" من الملفات أو تيليگرام
                     let ext = url.pathExtension.lowercased()

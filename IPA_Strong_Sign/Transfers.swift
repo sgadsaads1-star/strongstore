@@ -47,8 +47,37 @@ final class TransferCenter: NSObject, ObservableObject {
     var backgroundCompletion: (() -> Void)?
 
     /// تُضبط من AppModel
-    var onDownloaded: ((String, URL) -> Void)?
-    var onSignResponse: ((String, Data, Int) -> Void)?
+    /// تُضبط من AppModel. إذا وصل حدث قبل ما تنضبط (التطبيق انفتح بالخلفية) ينحفظ ويتسلّم لاحقاً.
+    var onDownloaded: ((String, URL) -> Void)? { didSet { flushPending() } }
+    var onSignResponse: ((String, Data, Int) -> Void)? { didSet { flushPending() } }
+
+    /// تنزيلات خلصت والتطبيق مسكّر — محفوظة على القرص حتى ما تضيع
+    private struct Finished: Codable { var key: String; var path: String; var title: String }
+    private static let pendingKey = "pendingFinishedDownloads"
+    private var pendingSigns: [(String, Data, Int)] = []
+
+    private func savePending(_ f: Finished) {
+        var list = (UserDefaults.standard.data(forKey: Self.pendingKey)).flatMap { try? JSONDecoder().decode([Finished].self, from: $0) } ?? []
+        list.append(f)
+        UserDefaults.standard.set(try? JSONEncoder().encode(list), forKey: Self.pendingKey)
+    }
+    private func flushPending() {
+        DispatchQueue.main.async {
+            if let handler = self.onDownloaded,
+               let data = UserDefaults.standard.data(forKey: Self.pendingKey),
+               let list = try? JSONDecoder().decode([Finished].self, from: data), !list.isEmpty {
+                UserDefaults.standard.removeObject(forKey: Self.pendingKey)
+                for f in list where FileManager.default.fileExists(atPath: f.path) {
+                    if self.job(f.key) == nil { self.upsert(Job(id: f.key, kind: .download, title: f.title, iconURL: nil, stage: .downloading, progress: 1)) }
+                    handler(f.key, URL(fileURLWithPath: f.path))
+                }
+            }
+            if let handler = self.onSignResponse, !self.pendingSigns.isEmpty {
+                let list = self.pendingSigns; self.pendingSigns = []
+                for (k, d, st) in list { handler(k, d, st) }
+            }
+        }
+    }
 
     private let lock = NSLock()
     private var responseData: [Int: Data] = [:]
@@ -166,7 +195,11 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         let dest = dir.appendingPathComponent(UUID().uuidString + ".ipa")
         do {
             try FileManager.default.moveItem(at: location, to: dest)
-            DispatchQueue.main.async { self.onDownloaded?(meta.key, dest) }
+            DispatchQueue.main.async {
+                Notifier.post(title: meta.title, body: "اكتمل التنزيل وأُضيف إلى المكتبة")
+                if let h = self.onDownloaded { h(meta.key, dest) }
+                else { self.savePending(Finished(key: meta.key, path: dest.path, title: meta.title)) }
+            }
         } catch {
             DispatchQueue.main.async { self.update(meta.key) { $0.stage = .failed("تعذّر حفظ الملف") } }
         }
@@ -199,7 +232,9 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         }
         if meta.kind == .sign {
             let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-            DispatchQueue.main.async { self.onSignResponse?(meta.key, data, status) }
+            DispatchQueue.main.async {
+                if let h = self.onSignResponse { h(meta.key, data, status) } else { self.pendingSigns.append((meta.key, data, status)) }
+            }
         }
     }
 
@@ -232,8 +267,13 @@ enum Notifier {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        UpdateWatcher.register()
         _ = TransferCenter.shared.session
         return true
+    }
+    /// إظهار الإشعارات حتى لو التطبيق مفتوح
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
     }
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
         guard identifier == TransferCenter.identifier else { completionHandler(); return }
