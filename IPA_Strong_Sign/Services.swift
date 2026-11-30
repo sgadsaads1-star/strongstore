@@ -105,13 +105,18 @@ enum ProvisionParser {
 // MARK: - التحقق من كلمة مرور p12
 
 enum P12Validator {
-    static func check(_ data: Data, password: String) throws {
+    static func check(_ data: Data, password: String, profile: Data) throws {
         var items: CFArray?
         let status = SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: password] as CFDictionary, &items)
         switch status {
         case errSecSuccess: return
         case errSecAuthFailed: throw AppError.message("كلمة مرور ملف p12 غير صحيحة.")
-        default: throw AppError.message("ملف p12 غير صالح (رمز \(status)).")
+        default:
+            // iOS ما يفهم كل صيغ p12 (مثل ملفات OpenSSL 3 بتشفير AES — رمز -26275).
+            // محرك التوقيع يقراها بـ OpenSSL، فنسأله هو: إذا فتحها، الشهادة صالحة للتوقيع.
+            if let err = OnDeviceSigner.p12LoadError(p12: data, profile: profile, password: password) {
+                throw AppError.message(err)
+            }
         }
     }
 }

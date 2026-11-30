@@ -126,6 +126,28 @@ enum OnDeviceSigner {
 
     // MARK: فحص الشهادة على الجهاز
 
+    /// يفتح p12 بـ OpenSSL (نفس محرك التوقيع). يرجّع رسالة خطأ إذا ما انفتح، أو nil إذا سليم.
+    /// zsign يتحقق من الملف قبل أي اتصال بالشبكة ويرد فوراً بالخطأ، فهذا الفحص ما يحتاج إنترنت.
+    static func p12LoadError(p12: Data, profile: Data, password: String) -> String? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("p12check-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pf = dir.appendingPathComponent("c.p12"), mf = dir.appendingPathComponent("p.mobileprovision")
+        guard (try? p12.write(to: pf)) != nil, (try? profile.write(to: mf)) != nil else { return "تعذّرت قراءة ملفات الشهادة." }
+        var loadError: String?
+        var synchronous = true
+        Zsign.checkRevokage(provisionPath: mf.path, p12Path: pf.path, p12Password: password) { status, _, err in
+            // أخطاء فتح الملف ترجع فوراً (قبل الشبكة). بعدها فحص OCSP عبر الإنترنت — ما نحتاج نتيجته هنا
+            guard synchronous, status == 2, let err else { return }
+            if err.contains("Unable to initialize certificate") || err.contains("Error loading certificate") || err.contains("missing") {
+                loadError = err
+            }
+        }
+        synchronous = false
+        guard loadError != nil else { return nil }
+        return "تعذّر فتح ملف p12 — تأكد من كلمة المرور، أو إن الملف مو تالف."
+    }
+
     /// OCSP مباشرة من الآيفون إلى Apple. الشهادة ما تنرسل لأي سيرفر ثاني.
     static func checkRevocation(p12: URL, profile: URL, password: String) async -> String {
         await withCheckedContinuation { cont in

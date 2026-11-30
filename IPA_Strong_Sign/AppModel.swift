@@ -323,7 +323,7 @@ final class AppModel: ObservableObject {
             return try Data(contentsOf: u)
         }
         let p12Data = try read(p12), profData = try read(profile)
-        try P12Validator.check(p12Data, password: password)
+        try P12Validator.check(p12Data, password: password, profile: profData)
         let info = try ProvisionParser.parse(profData)
         let id = UUID()
         try p12Data.write(to: certsDir.appendingPathComponent(id.uuidString + ".p12"))
