@@ -465,6 +465,7 @@ final class AppModel: ObservableObject {
         let bg = BackgroundTime.begin("sign")
         Task {
             defer { BackgroundTime.end(bg) }
+            var failedTitles: [String: String] = [:]   // مفتاح → رسالة الخطأ
             for var v in variants {
                 do {
                     let key = v.key
@@ -484,13 +485,40 @@ final class AppModel: ObservableObject {
                     finishSign(v, signed: signed, localID: localID, install: install)
                 } catch {
                     pendingSigns.removeAll { $0.variant.key == v.key }
+                    failedTitles[v.key] = error.localizedDescription
                     transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) }
                     Notifier.post(title: v.title, body: error.localizedDescription)
                 }
             }
-            // الملف المنزّل ينحذف بس إذا ماكو توقيع ثاني ينتظره
-            if deleteFile, !pendingSigns.contains(where: { $0.source == file.path }) {
+            // الملف المنزّل: إذا التوقيع فشل ينحفظ بالمكتبة (توقّعه بعدين بدون تنزيل من جديد)،
+            // وإذا نجح ينحذف — بس إذا ماكو توقيع ثاني ينتظره
+            guard deleteFile, !pendingSigns.contains(where: { $0.source == file.path }) else { return }
+            if failedTitles.isEmpty {
                 try? FileManager.default.removeItem(at: file)
+            } else {
+                keepFailedDownload(file, failed: failedTitles)
+            }
+        }
+    }
+
+    /// التوقيع فشل لتطبيق منزّل: الملف ينحفظ بالمكتبة بدل ما ينمسح
+    private func keepFailedDownload(_ file: URL, failed: [String: String]) {
+        Task.detached(priority: .utility) {
+            let info = try? IPAReader.read(file)
+            await MainActor.run {
+                guard let info else {
+                    // الملف نفسه تالف: ما ينفع نحفظه
+                    try? FileManager.default.removeItem(at: file); return
+                }
+                if self.library.contains(where: { $0.bundleID == info.bundleID && $0.version == info.version && !info.bundleID.isEmpty }) {
+                    try? FileManager.default.removeItem(at: file)   // موجود أصلاً بالمكتبة
+                } else if (try? self.addIPA(at: file, move: true, origin: "downloaded")) == nil {
+                    try? FileManager.default.removeItem(at: file); return
+                }
+                for (key, msg) in failed {
+                    self.transfers.update(key) { $0.stage = .failed(msg + " — انحفظ بالمكتبة، تكدر توقّعه بعدين بدون تنزيل") }
+                }
+                self.flash("انحفظ التطبيق بالمكتبة — وقّعه من هناك بعدين")
             }
         }
     }
