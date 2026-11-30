@@ -40,7 +40,7 @@ struct IPAStrongApp: App {
                 .environment(\.locale, Locale(identifier: "ar"))
                 .preferredColorScheme(Appearance(rawValue: appearance)?.scheme)
                 .tint(Theme.accent)
-                .task { Notifier.requestPermission(); await model.refresh() }
+                .task { Notifier.requestPermission(); await model.loadCachedCatalog(); await model.refresh() }
                 .onChange(of: phase) { p in
                     if p == .background { UpdateWatcher.schedule() }
                     if p == .active, model.lastUpdated.map({ Date().timeIntervalSince($0) > 600 }) ?? false { Task { await model.refresh() } }

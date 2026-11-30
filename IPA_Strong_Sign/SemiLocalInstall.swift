@@ -5,12 +5,15 @@ import UIKit
 // MARK: - التثبيت Semi-Local (الطريقة الوحيدة)
 //
 // IPA الموقّع يبقى على الآيفون ويُرسل لـ iOS من http://127.0.0.1:8080/<SESSION_UUID>.ipa
-// الاعتماد الخارجي الوحيد هو مولّد الـ manifest (https://api.palera.in/genPlist)،
+// الاعتماد الخارجي الوحيد هو مولّد الـ manifest: سيرفر IPA Strong (ipastrong.pages.dev/genPlist)
+// وإذا ما متوفر، البديل api.palera.in/genPlist.
 // ويستلم فقط: اسم التطبيق، المعرّف، الإصدار، والرابط المحلي — أبداً ما يستلم IPA أو p12 أو البروفايل.
 
 struct SemiLocalInstallLinks {
     static let host = "127.0.0.1"
     static let port = 8080
+    /// مولّدات الـ manifest بالترتيب: سيرفرنا أولاً، وبعده البديل
+    static let manifestHosts = ["ipastrong.pages.dev", "api.palera.in"]
 
     let packageURL: URL
     let manifestURL: URL
@@ -18,7 +21,7 @@ struct SemiLocalInstallLinks {
     var pageURL: URL { URL(string: "http://\(Self.host):\(Self.port)/install?session=\(sessionID.uuidString)")! }
     let sessionID: UUID
 
-    init(sessionID: UUID, bundleID: String, appName: String, bundleVersion: String) throws {
+    init(sessionID: UUID, bundleID: String, appName: String, bundleVersion: String, manifestHost: String) throws {
         self.sessionID = sessionID
         var payload = URLComponents()
         payload.scheme = "http"
@@ -29,7 +32,7 @@ struct SemiLocalInstallLinks {
 
         var manifest = URLComponents()
         manifest.scheme = "https"
-        manifest.host = "api.palera.in"
+        manifest.host = manifestHost
         manifest.path = "/genPlist"
         manifest.queryItems = [
             URLQueryItem(name: "bundleid", value: bundleID),
@@ -57,7 +60,7 @@ enum InstallError: LocalizedError {
         case .missingFile: return "الملف الموقّع غير موجود على الجهاز. وقّع التطبيق مرة ثانية."
         case .portUnavailable(let d): return "المنفذ 8080 مشغول أو تعذّر تشغيل الخادم المحلي (\(d)). أغلق التطبيقات الثانية وحاول مرة ثانية."
         case .serverUnreachable: return "الخادم المحلي ما يستجيب على 127.0.0.1:8080. حاول مرة ثانية."
-        case .manifestUnavailable(let d): return "تعذّر الوصول لخدمة الـ manifest (api.palera.in): \(d). تأكد من الإنترنت وحاول مرة ثانية."
+        case .manifestUnavailable(let d): return "تعذّر الوصول لخدمة التثبيت: \(d). تأكد من الإنترنت وحاول مرة ثانية."
         case .invalidURL: return "تعذّر إنشاء رابط التثبيت."
         case .timedOut: return "iOS ما طلب الملف. وافق على نافذة التثبيت وحاول مرة ثانية."
         case .badIPA(let d): return d
@@ -109,7 +112,7 @@ final class LoopbackServer {
     struct Session {
         let file: URL
         let size: Int64
-        let page: String
+        var page: String
         var onRequest: () -> Void
         var onProgress: (Double) -> Void
         var onFinished: () -> Void
@@ -125,6 +128,10 @@ final class LoopbackServer {
     func register(_ id: UUID, session: Session) async throws {
         try await ensureListening()
         queue.sync { sessions[id] = session; latest = id }
+    }
+
+    func setPage(_ page: String, for id: UUID) {
+        queue.sync { sessions[id]?.page = page }
     }
 
     func unregister(_ id: UUID) {
@@ -210,7 +217,7 @@ final class LoopbackServer {
         if path == "/install" {
             let q = URLComponents(string: target)?.queryItems?.first { $0.name == "session" }?.value
             let id = q.flatMap(UUID.init(uuidString:)) ?? latest
-            guard let id, let s = sessions[id] else { return reply(c, "404 Not Found", body: "Not Found") }
+            guard let id, let s = sessions[id], !s.page.isEmpty else { return reply(c, "404 Not Found", body: "Not Found") }
             return reply(c, "200 OK", body: method == "HEAD" ? "" : s.page,
                          extra: ["Content-Type": "text/html; charset=utf-8", "Content-Length": "\(Data(s.page.utf8).count)", "Cache-Control": "no-store"])
         }
@@ -313,20 +320,23 @@ final class InstallCenter: ObservableObject {
     /// يثبّت ملف IPA موقّع. التكرار على نفس المهمة يلغي الجلسة القديمة أولاً.
     func install(key: String, signedIPA file: URL) async {
         end(key)
-        setStage(key, "تجهيز الخادم المحلي…")
+        setStage(key, "تجهيز الخادم المحلي…", progress: 0)
         let id = UUID()
         sessions[key] = id
         do {
             guard FileManager.default.fileExists(atPath: file.path) else { throw InstallError.missingFile }
             let info = try await Task.detached(priority: .userInitiated) { try SignedIPAReader.read(file) }.value
-            let links = try SemiLocalInstallLinks(sessionID: id, bundleID: info.bundleID, appName: info.name, bundleVersion: info.version)
+            let candidates = try SemiLocalInstallLinks.manifestHosts.map {
+                try SemiLocalInstallLinks(sessionID: id, bundleID: info.bundleID, appName: info.name, bundleVersion: info.version, manifestHost: $0)
+            }
             let size = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value ?? 0
 
             let session = LoopbackServer.Session(
-                file: file, size: size, page: Self.page(links.installURL, name: info.name),
+                file: file, size: size, page: "",
                 onRequest: { [weak self] in
                     guard let self, self.sessions[key] == id else { return }
-                    self.timers[id]?.cancel()
+                    // iOS بدأ يسحب الملف: نلغي مهلة الانتظار ونخلي حد أقصى لعمر الجلسة
+                    self.schedule(id, key: key, after: self.lifetime, failMessage: InstallError.timedOut.errorDescription)
                     self.setStage(key, "جارٍ إرسال التطبيق… 0٪")
                     self.fallbackPage = nil
                 },
@@ -343,7 +353,8 @@ final class InstallCenter: ObservableObject {
             )
             beginBackground(id)
             try await LoopbackServer.shared.register(id, session: session)
-            try await verify(links)
+            let links = try await verify(candidates)
+            LoopbackServer.shared.setPage(Self.page(links.installURL, name: info.name), for: id)
 
             setStage(key, "جاهز للتثبيت")
             let opened = await UIApplication.shared.open(links.installURL)
@@ -407,14 +418,24 @@ final class InstallCenter: ObservableObject {
         }
     }
 
-    /// قبل فتح التثبيت: المسار المحلي يرد، والـ manifest يشير لنفس الرابط بالضبط
-    private func verify(_ links: SemiLocalInstallLinks) async throws {
-        var head = URLRequest(url: links.packageURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+    /// قبل فتح التثبيت: المسار المحلي يرد، وأول مولّد manifest يرجّع plist يشير لنفس الرابط بالضبط
+    private func verify(_ candidates: [SemiLocalInstallLinks]) async throws -> SemiLocalInstallLinks {
+        guard let first = candidates.first else { throw InstallError.invalidURL }
+        var head = URLRequest(url: first.packageURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         head.httpMethod = "HEAD"
         guard let (_, r) = try? await URLSession.shared.data(for: head), (r as? HTTPURLResponse)?.statusCode == 200 else {
             throw InstallError.serverUnreachable
         }
-        let req = URLRequest(url: links.manifestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var lastError: Error = InstallError.invalidURL
+        for links in candidates {
+            do { try await verifyManifest(links); return links }
+            catch { lastError = error }
+        }
+        throw lastError
+    }
+
+    private func verifyManifest(_ links: SemiLocalInstallLinks) async throws {
+        let req = URLRequest(url: links.manifestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
         let data: Data, resp: URLResponse
         do { (data, resp) = try await URLSession.shared.data(for: req) }
         catch { throw InstallError.manifestUnavailable(error.localizedDescription) }

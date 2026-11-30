@@ -93,7 +93,7 @@ final class AppModel: ObservableObject {
             for (i, s) in urls.enumerated() {
                 group.addTask {
                     guard let url = URL(string: s) else { return nil }
-                    var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 45
+                    var req = URLRequest(url: url); req.cachePolicy = .useProtocolCachePolicy; req.timeoutInterval = 45  // يستفيد من ETag/الكاش بدل تنزيل 7MB كل مرة
                     guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { return nil }
                     return (i, data)
                 }
@@ -102,7 +102,19 @@ final class AppModel: ObservableObject {
             for await r in group { if let r { out.append(r) } }
             return out.sorted { $0.0 < $1.0 }
         }
-        let built: ([CatalogApp], [NewsItem], Shelves, Int) = await Task.detached(priority: .userInitiated) {
+        let built = await Task.detached(priority: .userInitiated) { AppModel.buildCatalog(results) }.value
+        // نحفظ نسخة بس إذا وصلت كل السورسات (حتى ما نضيّع سورس فشل مؤقتاً)
+        if results.count == urls.count { Self.saveSourceCache(results.map(\.1)) }
+        let failed = urls.count - built.3
+        if built.0.isEmpty { loadError = "تعذّر تحميل المصدر. تحقّق من الاتصال وأعد المحاولة." }
+        else {
+            catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date()
+            lastCheck = UpdateWatcher.compare(built.0.map { .init(bundleID: $0.bundleID, name: $0.name, version: $0.version) })
+        }
+        if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من المصادر") }
+    }
+
+    nonisolated static func buildCatalog(_ results: [(Int, Data)]) -> ([CatalogApp], [NewsItem], Shelves, Int) {
             var all: [CatalogApp] = []; var news: [NewsItem] = []; var parsed = 0; var seen = Set<String>()
             for (_, data) in results {
                 guard let obj = try? JSONSerialization.jsonObject(with: data) else { continue }
@@ -120,14 +132,37 @@ final class AppModel: ObservableObject {
                 parsed += 1
             }
             return (all, news, AppModel.buildShelves(all), parsed)
-        }.value
-        let failed = urls.count - built.3
-        if built.0.isEmpty { loadError = "تعذّر تحميل المصدر. تحقّق من الاتصال وأعد المحاولة." }
-        else {
-            catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date()
-            lastCheck = UpdateWatcher.compare(built.0.map { .init(bundleID: $0.bundleID, name: $0.name, version: $0.version) })
+    }
+
+    // MARK: نسخة محفوظة من السورسات (تظهر فوراً عند الفتح، والتحديث يكمل بالخلفية)
+    nonisolated private static var sourceCacheDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("SourceCache", isDirectory: true)
+    }
+    nonisolated static func saveSourceCache(_ files: [Data]) {
+        let dir = sourceCacheDir
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for (i, d) in files.enumerated() { try? d.write(to: dir.appendingPathComponent("\(i).json"), options: .atomic) }
         }
-        if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من المصادر") }
+    }
+    /// يعرض آخر نسخة محفوظة قبل ما يوصل التحديث من الإنترنت
+    func loadCachedCatalog() async {
+        guard catalog.isEmpty else { return }
+        let dir = Self.sourceCacheDir
+        let built = await Task.detached(priority: .userInitiated) { () -> ([CatalogApp], [NewsItem], Shelves, Int)? in
+            let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+                .compactMap { name -> (Int, Data)? in
+                    guard let i = Int(name.replacingOccurrences(of: ".json", with: "")),
+                          let d = try? Data(contentsOf: dir.appendingPathComponent(name)) else { return nil }
+                    return (i, d)
+                }
+                .sorted { $0.0 < $1.0 }
+            guard !files.isEmpty else { return nil }
+            return AppModel.buildCatalog(files)
+        }.value
+        guard let built, !built.0.isEmpty, catalog.isEmpty else { return }
+        catalog = built.0; news = built.1; shelves = built.2
     }
 
     nonisolated static func buildShelves(_ all: [CatalogApp]) -> Shelves {
@@ -160,13 +195,22 @@ final class AppModel: ObservableObject {
 
     func apps(in c: AppCategory) -> [CatalogApp] { shelves.byCategory[c] ?? [] }
     func search(_ q: String) -> [CatalogApp] {
-        let n = SearchNormalizer.normalize(q.trimmingCharacters(in: .whitespaces))
-        guard !n.isEmpty else { return [] }
-        return catalog.filter { $0.searchKey.contains(n) }
-            .sorted { a, b in
-                let ra = a.searchKey.hasPrefix(n) ? 0 : 1, rb = b.searchKey.hasPrefix(n) ? 0 : 1
-                return ra != rb ? ra < rb : a.index < b.index
+        let terms = SearchNormalizer.terms(for: q)
+        guard !terms.isEmpty else { return [] }
+        func rank(_ a: CatalogApp) -> Int {
+            if terms.contains(where: { a.searchKey.hasPrefix($0) }) { return 0 }   // الاسم يبدأ بالكلمة
+            if terms.contains(where: { SearchNormalizer.normalize(a.name).contains($0) }) { return 1 }  // بالاسم
+            return 2                                                                 // بالمطوّر أو المعرّف
+        }
+        return catalog.filter { a in terms.contains { a.searchKey.contains($0) } }
+            .map { ($0, rank($0)) }
+            .sorted { x, y in
+                if x.1 != y.1 { return x.1 < y.1 }
+                // الأحدث أولاً
+                let dx = x.0.date ?? .distantPast, dy = y.0.date ?? .distantPast
+                return dx != dy ? dx > dy : x.0.index < y.0.index
             }
+            .map(\.0)
     }
     func app(bundleID: String) -> CatalogApp? { catalog.first { $0.bundleID == bundleID } }
 

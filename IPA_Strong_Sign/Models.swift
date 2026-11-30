@@ -132,6 +132,61 @@ enum DateParser {
 }
 
 enum SearchNormalizer {
+    /// أسماء عربية شائعة ← كلمات إنجليزية تطابق الاسم أو معرّف الحزمة.
+    /// مثلاً "انستغرام" يطلع كل نسخ Instagram (RyukGram، Beegram…) لأن معرّفها com.burbn.instagram.
+    private static let aliases: [(keys: [String], terms: [String])] = [
+        (["انستغرام", "انستقرام", "انستكرام", "انستجرام", "انستا", "انستغرم"], ["instagram"]),
+        (["تيك توك", "تيكتوك", "تك توك", "تكتوك", "تيك"], ["tiktok", "musically"]),
+        (["واتساب", "واتس اب", "واتس", "وتساب"], ["whatsapp"]),
+        (["يوتيوب ميوزك", "يوتيوب موسيقى"], ["youtube music", "youtubemusic"]),
+        (["يوتيوب", "يوتوب"], ["youtube"]),
+        (["سناب شات", "سناب", "سنابشات"], ["snapchat"]),
+        (["ببجي", "بوبجي", "ببجى"], ["pubg"]),
+        (["ماينكرافت", "ماين كرافت", "ماين"], ["minecraft"]),
+        (["سبوتيفاي", "سبوتفاي", "سبوتي"], ["spotify"]),
+        (["نتفلكس", "نتفليكس", "نتفلس"], ["netflix"]),
+        (["تيليجرام", "تليجرام", "تلغرام", "تلكرام", "تيليكرام", "تلجرام", "تيلي"], ["telegram"]),
+        (["فيسبوك", "فيس بوك", "فيس"], ["facebook"]),
+        (["ماسنجر", "مسنجر"], ["messenger"]),
+        (["تويتر", "اكس"], ["twitter", "x++"]),
+        (["سينمانا", "سنمانا"], ["cinemana"]),
+        (["شاهد"], ["shahid"]),
+        (["كاب كات", "كابكات"], ["capcut"]),
+        (["ديسكورد", "دسكورد"], ["discord"]),
+        (["روبلوكس", "روبلكس"], ["roblox"]),
+        (["فري فاير", "فريفاير"], ["free fire", "freefire"]),
+        (["كلاش", "كلاش اوف كلانس"], ["clash"]),
+        (["بيس", "اي فوتبول", "ايفوتبول"], ["efootball"]),
+        (["فيفا", "اف سي"], ["fifa", "fc mobile"]),
+        (["سب واي", "صب واي"], ["subway"]),
+        (["كار باركينج", "كار بارك"], ["car parking"]),
+        (["بلياردو", "بلياردو 8"], ["8 ball", "pool"]),
+        (["براول ستارز", "براول"], ["brawl"]),
+        (["انمي", "أنمي"], ["anime"]),
+        (["ساوند كلاود"], ["soundcloud"]),
+        (["انغامي", "أنغامي"], ["anghami"]),
+        (["جيميل", "جي ميل"], ["gmail"]),
+        (["شات جي بي تي", "شات جبت", "جات جي بي تي"], ["chatgpt"]),
+        (["ريدت", "ريديت"], ["reddit"]),
+        (["بنترست"], ["pinterest"]),
+        (["ثريدز"], ["threads"]),
+    ]
+
+    /// كل الكلمات اللي لازم ندوّر عليها لهذا البحث (الكلمة نفسها + مقابلها الإنجليزي)
+    static func terms(for q: String) -> [String] {
+        let n = normalize(q.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !n.isEmpty else { return [] }
+        var out = [n]
+        for (keys, terms) in aliases {
+            let nk = keys.map(normalize)
+            // مطابقة كاملة، أو كتابة أول الاسم (3 أحرف على الأقل)، أو الاسم ضمن جملة البحث
+            if nk.contains(where: { $0 == n || (n.count >= 3 && $0.hasPrefix(n)) || n.contains($0) && $0.count >= 3 }) {
+                out += terms
+            }
+        }
+        return Array(Set(out))
+    }
+
     static func normalize(_ s: String) -> String {
         var out = s.lowercased()
         out = out.replacingOccurrences(of: "[\u{064B}-\u{0670}\u{0640}]", with: "", options: .regularExpression)

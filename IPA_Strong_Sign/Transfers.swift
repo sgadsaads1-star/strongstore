@@ -19,7 +19,9 @@ struct Job: Identifiable, Equatable {
     var label: String {
         switch stage {
         case .waiting: return "بالانتظار…"
-        case .downloading: return "جارٍ التنزيل \(Int(progress * 100))٪"
+        case .downloading:
+            if progress == 0, let mb = downloadedMB, mb > 0 { return String(format: "جارٍ التنزيل %.1f م.ب", mb) }
+            return "جارٍ التنزيل \(Int(progress * 100))٪"
         case .preparing: return "جارٍ تجهيز التطبيق…"
         case .uploading: return "جارٍ التجهيز \(Int(progress * 100))٪"
         case .signing: return signingNote ?? "جارٍ التوقيع…"
@@ -31,6 +33,8 @@ struct Job: Identifiable, Equatable {
     var isRunning: Bool { [.waiting, .downloading, .preparing, .uploading, .signing].contains(stage) }
     /// مرحلة التوقيع على الجهاز (فك، تجهيز، توقيع، ضغط)
     var signingNote: String?
+    /// لما الحجم الكلي غير معروف
+    var downloadedMB: Double?
     var isInstalling: Bool { if case .installing = stage { return true }; return false }
 }
 
@@ -86,7 +90,9 @@ final class TransferCenter: NSObject, ObservableObject {
 
     private let lock = NSLock()
     private var responseData: [Int: Data] = [:]
-    private var lastReport: [Int: (Double, TimeInterval)] = [:]
+    private var lastReport: [ObjectIdentifier: (Double, TimeInterval)] = [:]
+    /// مهام عادية انلغت لأنها انتقلت لجلسة الخلفية (مو خطأ)
+    private var handedOff = Set<ObjectIdentifier>()
 
     lazy var session: URLSession = {
         let c = URLSessionConfiguration.background(withIdentifier: Self.identifier)
@@ -99,6 +105,51 @@ final class TransferCenter: NSObject, ObservableObject {
         c.timeoutIntervalForResource = 60 * 60 * 6
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
     }()
+
+    /// جلسة عادية للتنزيل والتطبيق مفتوح: تبدأ فوراً وتعطي تقدّم مباشر.
+    /// جلسة الخلفية أحياناً تتأخر بالبدء وتبقى على ٠٪ والتطبيق قدامك.
+    lazy var foreground: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 60
+        c.timeoutIntervalForResource = 60 * 60 * 6
+        c.httpMaximumConnectionsPerHost = 6
+        c.waitsForConnectivity = true
+        return URLSession(configuration: c, delegate: self, delegateQueue: nil)
+    }()
+
+    private var handoffObserver: NSObjectProtocol?
+
+    /// لما التطبيق يروح للخلفية: التنزيلات العادية تنتقل لجلسة الخلفية من نفس النقطة (resume data)
+    func observeBackgroundHandoff() {
+        guard handoffObserver == nil else { return }
+        handoffObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.moveForegroundDownloadsToBackground()
+        }
+    }
+
+    private func moveForegroundDownloadsToBackground() {
+        let bg = BackgroundTime.begin("download-handoff")
+        foreground.getAllTasks { tasks in
+            let downloads = tasks.compactMap { $0 as? URLSessionDownloadTask }.filter { $0.state == .running }
+            guard !downloads.isEmpty else { BackgroundTime.end(bg); return }
+            let group = DispatchGroup()
+            for t in downloads {
+                group.enter()
+                let desc = t.taskDescription, url = t.originalRequest?.url
+                self.lock.lock(); self.handedOff.insert(ObjectIdentifier(t)); self.lock.unlock()
+                t.cancel { data in
+                    let next: URLSessionDownloadTask?
+                    if let data { next = self.session.downloadTask(withResumeData: data) }
+                    else if let url { next = self.session.downloadTask(with: url) }
+                    else { next = nil }
+                    next?.taskDescription = desc
+                    next?.resume()
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) { BackgroundTime.end(bg) }
+        }
+    }
 
     /// يرجّع المهام اللي جانت شغالة قبل ما ينسد التطبيق
     func restore() {
@@ -122,7 +173,9 @@ final class TransferCenter: NSObject, ObservableObject {
     func download(_ url: URL, key: String, title: String, icon: URL?) {
         guard !isRunning(key) else { return }
         upsert(Job(id: key, kind: .download, title: title, iconURL: icon, stage: .waiting))
-        let task = session.downloadTask(with: url)
+        observeBackgroundHandoff()
+        let active = UIApplication.shared.applicationState == .active
+        let task = (active ? foreground : session).downloadTask(with: url)
         task.taskDescription = Self.encode(TaskMeta(key: key, kind: .download, title: title, icon: icon?.absoluteString))
         task.priority = URLSessionTask.highPriority
         task.resume()
@@ -139,8 +192,10 @@ final class TransferCenter: NSObject, ObservableObject {
     }
 
     func cancel(_ key: String) {
-        session.getAllTasks { tasks in
-            tasks.filter { Self.meta($0)?.key == key }.forEach { $0.cancel() }
+        for s in [session, foreground] {
+            s.getAllTasks { tasks in
+                tasks.filter { Self.meta($0)?.key == key }.forEach { $0.cancel() }
+            }
         }
         dismiss(key)
     }
@@ -167,9 +222,9 @@ final class TransferCenter: NSObject, ObservableObject {
         guard let meta = Self.meta(task) else { return }
         let now = Date().timeIntervalSince1970
         lock.lock()
-        let last = lastReport[task.taskIdentifier] ?? (-1, 0)
+        let last = lastReport[ObjectIdentifier(task)] ?? (-1, 0)
         let should = fraction >= 1 || (fraction - last.0 >= 0.01 && now - last.1 >= 0.12)
-        if should { lastReport[task.taskIdentifier] = (fraction, now) }
+        if should { lastReport[ObjectIdentifier(task)] = (fraction, now) }
         lock.unlock()
         guard should else { return }
         DispatchQueue.main.async {
@@ -184,7 +239,13 @@ final class TransferCenter: NSObject, ObservableObject {
 
 extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard totalBytesExpectedToWrite > 0 else { return }
+        guard totalBytesExpectedToWrite > 0 else {
+            // السيرفر ما يرسل الحجم: نعرض الميغابايتات بدل نسبة ثابتة على ٠٪
+            guard let meta = Self.meta(downloadTask) else { return }
+            let mb = Double(totalBytesWritten) / 1_048_576
+            DispatchQueue.main.async { self.update(meta.key) { $0.stage = .downloading; $0.downloadedMB = mb } }
+            return
+        }
         report(downloadTask, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
     }
 
@@ -223,8 +284,10 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         guard let meta = Self.meta(task) else { return }
         lock.lock()
         let data = responseData.removeValue(forKey: task.taskIdentifier) ?? Data()
-        lastReport.removeValue(forKey: task.taskIdentifier)
+        lastReport.removeValue(forKey: ObjectIdentifier(task))
+        let movedToBackground = session !== self.session && handedOff.remove(ObjectIdentifier(task)) != nil
         lock.unlock()
+        if movedToBackground { return }
         if let body = meta.body { try? FileManager.default.removeItem(atPath: body) }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }

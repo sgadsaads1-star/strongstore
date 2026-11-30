@@ -35,7 +35,8 @@ enum OnDeviceSigner {
         defer { try? fm.removeItem(at: work) }
 
         stage("جارٍ فك الملف…")
-        do { try fm.unzipItem(at: src, to: work) } catch { throw AppError.message("تعذّر فتح ملف IPA.") }
+        // بدون فحص CRC: الملف يتوقّع ويتغلّف من جديد، والفحص يبطّئ الفك كثير بالملفات الكبيرة
+        do { try fm.unzipItem(at: src, to: work, skipCRC32: true) } catch { throw AppError.message("تعذّر فتح ملف IPA.") }
         let payload = work.appendingPathComponent("Payload", isDirectory: true)
         guard let appName = try? fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
             throw AppError.message("لا يحتوي ملف IPA على تطبيق.")
