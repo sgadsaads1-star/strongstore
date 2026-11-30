@@ -6,6 +6,10 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: 0.9.19
+  # محرك التوقيع على الجهاز (zsign، رخصة MIT) — مثبّت على commit محدد
+  Zsign:
+    url: https://github.com/khcrysalis/Zsign-Package
+    revision: c4ba9da4283031c07efa03bce42c4b8602d22e73
 settings:
   base:
     IPHONEOS_DEPLOYMENT_TARGET: '16.0'
@@ -20,10 +24,15 @@ targets:
     sources: [IPA_Strong_Sign]
     dependencies:
       - package: ZIPFoundation
+      - package: Zsign
+        product: Zsign
     info:
       path: IPA_Strong_Sign/Info.plist
       properties:
         UIBackgroundModes: [fetch]
+        # للفحص المحلي على 127.0.0.1 فقط
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         BGTaskSchedulerPermittedIdentifiers: [com.ipastrong.sign.refresh]
         CFBundleDocumentTypes:
           - CFBundleTypeName: iOS App

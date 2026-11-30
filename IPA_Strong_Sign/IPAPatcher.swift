@@ -1,25 +1,11 @@
 import Foundation
-import ZIPFoundation
 
-/// تعديل ملف IPA على الجهاز قبل التوقيع (يُستخدم لما سيرفر التوقيع قديم وما يدعم خيارات التعديل).
-/// يدعم: المعرّف، الاسم، الإصدار، مشاركة الملفات، قيود الأجهزة، أقل iOS، حذف الإضافات وتطبيق الساعة.
-/// ما يدعم (يحتاج السيرفر الجديد): حقن dylib/deb، تغيير الأيقونة، إزالة ملف التضمين.
+/// تعديلات Info.plist والمجلدات قبل التوقيع على الجهاز:
+/// المعرّف، الاسم، الإصدار، مشاركة الملفات، قيود الأجهزة، أقل iOS، حذف الإضافات وتطبيق الساعة.
 enum IPAPatcher {
-    static func canPatch(_ o: SignOptions) -> Bool { o.injections.isEmpty && o.icon == nil && !o.rmProvision }
-
-    /// يرجّع ملف IPA جديد معدّل (المصدر ما يتغيّر)
-    static func patch(_ src: URL, options o: SignOptions, originalBundle: String) throws -> URL {
+    /// يطبّق التعديلات على مجلد .app مفكوك (يستخدمه التوقيع على الجهاز أيضاً)
+    static func apply(to app: URL, options o: SignOptions, originalBundle: String) throws {
         let fm = FileManager.default
-        let work = fm.temporaryDirectory.appendingPathComponent("patch-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: work) }
-        do { try fm.unzipItem(at: src, to: work) } catch { throw AppError.message("تعذّر فتح ملف IPA.") }
-
-        let payload = work.appendingPathComponent("Payload", isDirectory: true)
-        guard let appName = try? fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
-            throw AppError.message("لا يحتوي ملف IPA على تطبيق.")
-        }
-        let app = payload.appendingPathComponent(appName, isDirectory: true)
 
         if o.rmExtensions { for d in ["PlugIns", "Extensions"] { try? fm.removeItem(at: app.appendingPathComponent(d)) } }
         if o.rmWatch { for d in ["Watch", "com.apple.WatchPlaceholder"] { try? fm.removeItem(at: app.appendingPathComponent(d)) } }
@@ -50,17 +36,10 @@ enum IPAPatcher {
                 }
             }
         }
-
-        let outDir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Prepared", isDirectory: true)
-        try? fm.createDirectory(at: outDir, withIntermediateDirectories: true)
-        let out = outDir.appendingPathComponent(UUID().uuidString + ".ipa")
-        do { try fm.zipItem(at: payload, to: out, shouldKeepParent: true, compressionMethod: .deflate) }
-        catch { throw AppError.message("تعذّر تجهيز الملف.") }
-        return out
     }
 
     /// يعدّل plist ويحفظه بنفس صيغته (binary أو XML)
-    private static func editPlist(_ url: URL, _ change: (inout [String: Any]) -> Void) throws {
+    static func editPlist(_ url: URL, _ change: (inout [String: Any]) -> Void) throws {
         let data = try Data(contentsOf: url)
         var format = PropertyListSerialization.PropertyListFormat.binary
         guard var dict = try PropertyListSerialization.propertyList(from: data, options: [], format: &format) as? [String: Any] else {

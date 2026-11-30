@@ -1,0 +1,137 @@
+import Foundation
+import UIKit
+import ZIPFoundation
+import Zsign
+
+/// محرك التوقيع على الجهاز (zsign — رخصة MIT).
+/// الملف والشهادة وكلمة السر ما يطلعون من الآيفون: فك IPA ← التعديلات ← التوقيع ← ضغط IPA موقّع.
+enum OnDeviceSigner {
+    /// zsign يستخدم حالة عامة داخلية، فالتوقيع يمشي واحد ورا الثاني.
+    private static let queue = DispatchQueue(label: "com.ipastrong.sign.zsign", qos: .userInitiated)
+
+    static var signedDir: URL {
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Signed", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    /// يوقّع ملف IPA ويرجّع مسار IPA الموقّع النهائي.
+    static func sign(ipa src: URL, p12: URL, profile: URL, password: String,
+                     options o: SignOptions, originalBundle: String,
+                     stage: @escaping (String) -> Void) async throws -> URL {
+        try await withCheckedThrowingContinuation { cont in
+            queue.async {
+                do { cont.resume(returning: try run(src, p12, profile, password, o, originalBundle, stage)) }
+                catch { cont.resume(throwing: error) }
+            }
+        }
+    }
+
+    private static func run(_ src: URL, _ p12: URL, _ profile: URL, _ password: String,
+                            _ o: SignOptions, _ originalBundle: String, _ stage: (String) -> Void) throws -> URL {
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent("sign-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+
+        stage("جارٍ فك الملف…")
+        do { try fm.unzipItem(at: src, to: work) } catch { throw AppError.message("تعذّر فتح ملف IPA.") }
+        let payload = work.appendingPathComponent("Payload", isDirectory: true)
+        guard let appName = try? fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
+            throw AppError.message("لا يحتوي ملف IPA على تطبيق.")
+        }
+        let app = payload.appendingPathComponent(appName, isDirectory: true)
+
+        stage("جارٍ تجهيز التطبيق…")
+        try IPAPatcher.apply(to: app, options: o, originalBundle: originalBundle)
+        if let icon = o.icon { try replaceIcon(in: app, with: icon) }
+        if !o.injections.isEmpty { try inject(o.injections, into: app, weak: o.weak) }
+
+        stage("جارٍ التوقيع…")
+        var ok = false
+        let started = Zsign.sign(appPath: app.path, provisionPath: profile.path, p12Path: p12.path,
+                                 p12Password: password, removeProvision: o.rmProvision) { ok = $0 }
+        guard started, ok else { throw AppError.message("فشل التوقيع. تحقّق من الشهادة وكلمة المرور.") }
+
+        stage("جارٍ إنشاء الملف الموقّع…")
+        let out = signedDir.appendingPathComponent(UUID().uuidString + ".ipa")
+        // معلومات التطبيق من الحزمة الموقّعة النهائية (تُستخدم بالـ manifest)
+        try SignedIPAReader.write(appFolder: app, nextTo: out)
+        // بدون ضغط: أسرع بكثير على الجهاز، وiOS يثبّته عادي.
+        do { try fm.zipItem(at: payload, to: out, shouldKeepParent: true, compressionMethod: .none) }
+        catch {
+            try? fm.removeItem(at: out); try? fm.removeItem(at: SignedIPAReader.sidecar(for: out))
+            throw AppError.message("تعذّر إنشاء الملف الموقّع.")
+        }
+        return out
+    }
+
+    // MARK: حقن dylib
+
+    /// ينسخ كل dylib إلى Frameworks ويضيف أمر تحميل له بالملف التنفيذي. zsign يوقّعها ويا التطبيق.
+    private static func inject(_ files: [URL], into app: URL, weak: Bool) throws {
+        let fm = FileManager.default
+        guard let exe = executable(of: app) else { throw AppError.message("تعذّر إيجاد الملف التنفيذي للتطبيق.") }
+        let frameworks = app.appendingPathComponent("Frameworks", isDirectory: true)
+        try? fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
+        for f in files {
+            guard f.pathExtension.lowercased() == "dylib" else {
+                throw AppError.message("حقن ملفات deb غير مدعوم بالتوقيع على الجهاز. استخدم ملف dylib.")
+            }
+            let s = f.startAccessingSecurityScopedResource(); defer { if s { f.stopAccessingSecurityScopedResource() } }
+            let dest = frameworks.appendingPathComponent(f.lastPathComponent)
+            try? fm.removeItem(at: dest)
+            try fm.copyItem(at: f, to: dest)
+            let load = "@executable_path/Frameworks/\(f.lastPathComponent)"
+            if Zsign.listDylibs(appExecutable: exe.path).contains(load) { continue }
+            guard Zsign.injectDyLib(appExecutable: exe.path, with: load, weak: weak) else {
+                throw AppError.message("تعذّر حقن \(f.lastPathComponent).")
+            }
+        }
+    }
+
+    private static func executable(of app: URL) -> URL? {
+        guard let data = try? Data(contentsOf: app.appendingPathComponent("Info.plist")),
+              let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let name = d["CFBundleExecutable"] as? String else { return nil }
+        return app.appendingPathComponent(name)
+    }
+
+    // MARK: الأيقونة
+
+    /// يكتب أيقونة جديدة كملفات PNG ويخلي Info.plist يشير لها بدل Assets.car.
+    private static func replaceIcon(in app: URL, with icon: URL) throws {
+        guard let image = UIImage(contentsOfFile: icon.path) else { throw AppError.message("صورة الأيقونة غير صالحة.") }
+        func png(_ side: CGFloat) -> Data? {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1; f.opaque = true
+            return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: f).pngData { _ in
+                image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
+        }
+        let files: [(String, CGFloat)] = [("StrongIcon60x60@2x.png", 120), ("StrongIcon60x60@3x.png", 180), ("StrongIcon76x76@2x~ipad.png", 152)]
+        for (name, side) in files {
+            guard let d = png(side) else { throw AppError.message("تعذّر تجهيز الأيقونة.") }
+            try d.write(to: app.appendingPathComponent(name))
+        }
+        try IPAPatcher.editPlist(app.appendingPathComponent("Info.plist")) { d in
+            d.removeValue(forKey: "CFBundleIconName")
+            d["CFBundleIcons"] = ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["StrongIcon60x60"]]]
+            d["CFBundleIcons~ipad"] = ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["StrongIcon60x60", "StrongIcon76x76"]]]
+        }
+    }
+
+    // MARK: فحص الشهادة على الجهاز
+
+    /// OCSP مباشرة من الآيفون إلى Apple. الشهادة ما تنرسل لأي سيرفر ثاني.
+    static func checkRevocation(p12: URL, profile: URL, password: String) async -> String {
+        await withCheckedContinuation { cont in
+            Zsign.checkRevokage(provisionPath: profile.path, p12Path: p12.path, p12Password: password) { status, _, _ in
+                switch status {
+                case 0: cont.resume(returning: "valid")
+                case 1: cont.resume(returning: "revoked")
+                default: cont.resume(returning: "unknown")
+                }
+            }
+        }
+    }
+}

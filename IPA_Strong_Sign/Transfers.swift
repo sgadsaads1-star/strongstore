@@ -6,14 +6,15 @@ import UserNotifications
 /// عملية تنزيل أو توقيع ظاهرة بالواجهة
 struct Job: Identifiable, Equatable {
     enum Kind: String, Codable { case download, sign }
-    enum Stage: Equatable { case waiting, downloading, preparing, uploading, signing, done, failed(String) }
+    enum Stage: Equatable { case waiting, downloading, preparing, uploading, signing, done, failed(String), installing(String), installFailed(String) }
     let id: String
     var kind: Kind
     var title: String
     var iconURL: URL?
     var stage: Stage
     var progress: Double = 0
-    var installURL: URL?
+    /// IPA الموقّع على الجهاز (جاهز للتثبيت Semi-Local)
+    var signedFile: URL?
 
     var label: String {
         switch stage {
@@ -21,12 +22,16 @@ struct Job: Identifiable, Equatable {
         case .downloading: return "جارٍ التنزيل \(Int(progress * 100))٪"
         case .preparing: return "جارٍ تجهيز التطبيق…"
         case .uploading: return "جارٍ التجهيز \(Int(progress * 100))٪"
-        case .signing: return "جارٍ التوقيع…"
-        case .done: return installURL == nil ? "أُضيف إلى المكتبة" : "تم التوقيع — جاهز للتثبيت"
-        case .failed(let m): return m
+        case .signing: return signingNote ?? "جارٍ التوقيع…"
+        case .done: return signedFile == nil ? "أُضيف إلى المكتبة" : "تم التوقيع — جاهز للتثبيت"
+        case .failed(let m), .installFailed(let m): return m
+        case .installing(let m): return m
         }
     }
     var isRunning: Bool { [.waiting, .downloading, .preparing, .uploading, .signing].contains(stage) }
+    /// مرحلة التوقيع على الجهاز (فك، تجهيز، توقيع، ضغط)
+    var signingNote: String?
+    var isInstalling: Bool { if case .installing = stage { return true }; return false }
 }
 
 /// معلومات المهمة تنحفظ داخل taskDescription حتى ترجع حتى لو النظام سكّر التطبيق
@@ -252,13 +257,13 @@ enum Notifier {
     static func requestPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
-    static func post(title: String, body: String, installURL: URL? = nil) {
+    static func post(title: String, body: String, installKey: String? = nil, file: URL? = nil) {
         guard UIApplication.shared.applicationState != .active else { return }
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
         c.sound = .default
-        if let installURL { c.userInfo = ["install": installURL.absoluteString] }
+        if let installKey, let file { c.userInfo = ["installKey": installKey, "file": file.path] }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 }
@@ -281,8 +286,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ = TransferCenter.shared.session
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let s = response.notification.request.content.userInfo["install"] as? String, let u = URL(string: s) {
-            DispatchQueue.main.async { UIApplication.shared.open(u) }
+        let info = response.notification.request.content.userInfo
+        if let key = info["installKey"] as? String, let path = info["file"] as? String {
+            Task { @MainActor in await InstallCenter.shared.install(key: key, signedIPA: URL(fileURLWithPath: path)) }
         }
         completionHandler()
     }

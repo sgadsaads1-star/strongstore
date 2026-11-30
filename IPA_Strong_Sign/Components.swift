@@ -72,11 +72,11 @@ struct GetButton: View {
                 .accessibilityLabel("إيقاف")
             } else {
                 Button {
-                    if let u = job?.installURL { UIApplication.shared.open(u) }
+                    if let f = job?.signedFile, let job { Task { await InstallCenter.shared.install(key: job.id, signedIPA: f) } }
                     else if model.defaultCertificate == nil { addCert = true }
                     else { menu = true }
                 } label: {
-                    Text(job?.installURL != nil ? "تثبيت" : "احصل")
+                    Text(job?.signedFile != nil ? "تثبيت" : "احصل")
                         .font(.system(size: big ? 16 : 14, weight: .bold, design: .rounded))
                         .foregroundStyle(big ? .white : Theme.accent)
                         .frame(minWidth: big ? 120 : 76, minHeight: big ? 36 : 30)
@@ -199,16 +199,21 @@ struct JobBanner: View {
                 if job.isRunning {
                     if job.stage == .signing || job.stage == .waiting || job.stage == .preparing { ProgressView().progressViewStyle(.linear).tint(Theme.accent) }
                     else { ProgressView(value: job.progress).tint(Theme.accent) }
+                } else if job.isInstalling {
+                    ProgressView(value: job.progress).tint(Theme.accent)
                 }
             }
             Spacer(minLength: 0)
-            if let u = job.installURL {
-                Button("تثبيت") { UIApplication.shared.open(u) }
+            if let f = job.signedFile, !job.isInstalling {
+                Button(job.stage == .done ? "تثبيت" : "إعادة") { Task { await InstallCenter.shared.install(key: job.id, signedIPA: f) } }
                     .font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(.white)
                     .padding(.horizontal, 16).padding(.vertical, 7).background(Theme.accent, in: Capsule())
             }
             Button {
-                withAnimation { job.isRunning ? transfers.cancel(job.id) : transfers.dismiss(job.id) }
+                withAnimation {
+                    if job.isRunning { transfers.cancel(job.id) }
+                    else { InstallCenter.shared.cancel(job.id); transfers.dismiss(job.id) }
+                }
             } label: {
                 Image(systemName: job.isRunning ? "stop.fill" : "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.ink3)
                     .frame(width: 28, height: 28).background(Theme.paper2, in: Circle())
@@ -219,7 +224,9 @@ struct JobBanner: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
     }
-    var isFailed: Bool { if case .failed = job.stage { return true }; return false }
+    var isFailed: Bool {
+        switch job.stage { case .failed, .installFailed: return true; default: return false }
+    }
 }
 
 struct Toast: View {

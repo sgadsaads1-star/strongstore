@@ -39,8 +39,6 @@ final class AppModel: ObservableObject {
     @Published var sources: [String] { didSet { UserDefaults.standard.set(sources, forKey: "userSources") } }
     @Published var defaultCertID: UUID? { didSet { UserDefaults.standard.set(defaultCertID?.uuidString, forKey: "defaultCert") } }
     @Published var autoInstall: Bool { didSet { UserDefaults.standard.set(autoInstall, forKey: "autoInstall") } }
-    @Published var serverVersion = 0
-    @Published var serverOnline: Bool?
     /// نتيجة آخر فحص للتحديثات
     var lastCheck: (added: Int, updated: Int, first: Bool)?
 
@@ -49,11 +47,6 @@ final class AppModel: ObservableObject {
     private var appsDir: URL { docs.appendingPathComponent("Apps", isDirectory: true) }
     private var certsDir: URL { docs.appendingPathComponent("Certificates", isDirectory: true) }
     private var iconsDir: URL { docs.appendingPathComponent("Icons", isDirectory: true) }
-    /// معلومات ما بعد التوقيع لكل مهمة (حذف بعد التوقيع…)
-    private var afterSign: [String: (deleteLocal: UUID?, install: Bool)] = [:]
-
-    /// سيرفر التوقيع (مخفي عن الواجهة)
-    var server: String { UserDefaults.standard.string(forKey: "serverOverride") ?? Secrets.signServer }
     var allSources: [String] { [Secrets.officialSource] + Secrets.builtInSources + sources }
 
     init() {
@@ -71,8 +64,8 @@ final class AppModel: ObservableObject {
         certificates = load("certificates.json") ?? []
 
         transfers.onDownloaded = { [weak self] key, file in self?.finishDownload(key: key, file: file) }
-        transfers.onSignResponse = { [weak self] key, data, status in self?.finishSign(key: key, data: data, status: status) }
         transfers.restore()
+        cleanupSignedFiles()
     }
 
     // MARK: حفظ
@@ -135,7 +128,6 @@ final class AppModel: ObservableObject {
             lastCheck = UpdateWatcher.compare(built.0.map { .init(bundleID: $0.bundleID, name: $0.name, version: $0.version) })
         }
         if failed > 0, !built.0.isEmpty { flash("تعذّر تحميل \(failed) من المصادر") }
-        Task { await checkServer() }
     }
 
     nonisolated static func buildShelves(_ all: [CatalogApp]) -> Shelves {
@@ -278,37 +270,25 @@ final class AppModel: ObservableObject {
         save()
     }
 
-    /// يفحص إذا Apple ألغت الشهادة (OCSP عبر السيرفر)
+    /// يفحص إذا Apple ألغت الشهادة (OCSP مباشرة من الآيفون — الشهادة ما تنرسل لأي سيرفر)
     func checkCertificate(_ c: Certificate) async {
         let (p12, prof) = certFiles(c)
-        guard let p12Data = try? Data(contentsOf: p12), let profData = try? Data(contentsOf: prof),
-              let base = URL(string: server) else { return }
-        let boundary = "chk-\(UUID().uuidString)"
-        var body = Data()
-        func add(_ s: String) { body.append(Data(s.utf8)) }
-        func field(_ n: String, _ v: String) { add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(n)\"\r\n\r\n\(v)\r\n") }
-        func file(_ n: String, _ d: Data) { add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(n)\"; filename=\"\(n)\"\r\n\r\n"); body.append(d); add("\r\n") }
-        field("password", Keychain.get(c.id.uuidString)); file("p12", p12Data); file("profile", profData); add("--\(boundary)--\r\n")
-        var req = URLRequest(url: base.appendingPathComponent("check")); req.httpMethod = "POST"; req.timeoutInterval = 60
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        guard let (data, resp) = try? await URLSession.shared.upload(for: req, from: body),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let status = j["status"] as? String else { return }
+        let status = await OnDeviceSigner.checkRevocation(p12: p12, profile: prof, password: Keychain.get(c.id.uuidString))
         if let i = certificates.firstIndex(where: { $0.id == c.id }) {
             certificates[i].ocsp = status; certificates[i].checkedAt = Date(); save()
             if status == "revoked" { flash("⚠️ الشهادة \(c.name) ملغاة من Apple") }
         }
     }
 
-    // MARK: التوقيع
+    // MARK: التوقيع (على الجهاز — zsign)
     /// نسخة وحدة من عملية التوقيع (الأصل أو نسخة مستنسخة)
     struct Variant { let key: String; let title: String; let options: SignOptions }
-    /// تنزيلات تنتظر تعديل على الجهاز قبل التوقيع (سيرفر قديم)
-    private struct Prep { let variants: [Variant]; let cert: Certificate; let icon: URL?; let bundleID: String; let version: String; let install: Bool }
+    /// تنزيلات تنتظر التوقيع على الجهاز
+    private struct Prep { let variants: [Variant]; let cert: Certificate; let icon: URL?; let bundleID: String; let localID: UUID?; let install: Bool }
     private var pendingPrep: [String: Prep] = [:]
 
     /// يوقّع (ويستنسخ إذا clones > 0). كل نسخة مهمة منفصلة.
+    /// التطبيق والشهادة وكلمة السر ما يطلعون من الجهاز.
     func sign(key: String, title: String, icon: URL?, source: SignSource, bundleID: String, version: String,
               cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, localID: UUID? = nil, install: Bool? = nil) {
         guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("معرّف الحزمة غير متوفر لهذا التطبيق"); return }
@@ -327,100 +307,72 @@ final class AppModel: ObservableObject {
         }
         variants.removeAll { transfers.isRunning($0.key) }
         guard !variants.isEmpty else { return }
-
-        // السيرفر الجديد يسوي التعديلات بنفسه. القديم: نعدّل على الجهاز.
-        let onDevice = options.needsServerV2 && serverVersion < 2
-        if onDevice && !IPAPatcher.canPatch(options) {
-            flash("حقن dylib/deb وتغيير الأيقونة غير متاحَين حاليًا"); return
+        if variants.contains(where: { $0.options.injections.contains { $0.pathExtension.lowercased() != "dylib" } }) {
+            flash("حقن ملفات deb غير مدعوم بالتوقيع على الجهاز. استخدم ملف dylib."); return
         }
-        for v in variants { afterSign[v.key] = (v.options.deleteAfter ? localID : nil, doInstall) }
+        for v in variants { InstallCenter.shared.cancel(v.key) }
 
-        guard onDevice else {
-            for v in variants { upload(v, source: source, bundleID: bundleID, version: version, title: title, icon: icon, cert: cert) }
-            return
-        }
         switch source {
         case .local(let file):
-            for v in variants { patchAndUpload(v, file: file, deleteFile: false, bundleID: bundleID, version: version, icon: icon, cert: cert) }
+            signVariants(variants, file: file, deleteFile: false, cert: cert, icon: icon, bundleID: bundleID, localID: localID, install: doInstall)
         case .remote(let url):
-            // ننزّل الملف مرة وحدة، وبعدين نعدّله لكل نسخة
-            pendingPrep[variants[0].key] = Prep(variants: variants, cert: cert, icon: icon, bundleID: bundleID, version: version, install: doInstall)
+            // ننزّل الملف مرة وحدة، وبعدين نوقّع كل نسخة منه على الجهاز
+            pendingPrep[variants[0].key] = Prep(variants: variants, cert: cert, icon: icon, bundleID: bundleID, localID: localID, install: doInstall)
             for v in variants.dropFirst() { transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .waiting)) }
             transfers.download(url, key: variants[0].key, title: variants[0].title, icon: icon)
         }
     }
 
-    /// يرفع للسيرفر (السيرفر يسوي التعديلات إذا كان جديد)
-    private func upload(_ v: Variant, source: SignSource, bundleID: String, version: String, title: String, icon: URL?, cert: Certificate, deleteSource: URL? = nil) {
-        let (p12, prof) = certFiles(cert)
-        let req = SignRequest(source: source, bundleID: bundleID, version: version, title: title, p12: p12, profile: prof,
-                              password: Keychain.get(cert.id.uuidString), options: v.options)
-        transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .uploading))
-        let bg = BackgroundTime.begin("sign-prep")
-        Task.detached(priority: .userInitiated) { [server] in
-            defer { BackgroundTime.end(bg) }
-            do {
-                let boundary = "IPAStrong-\(UUID().uuidString)"
-                let body = try Signer.buildBody(req, boundary: boundary)
-                if let deleteSource { try? FileManager.default.removeItem(at: deleteSource) }
-                let request = try Signer.request(server: server, path: "sign", boundary: boundary)
-                await MainActor.run { self.transfers.upload(request, body: body, key: v.key, title: v.title, icon: icon) }
-            } catch {
-                await MainActor.run { self.transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) } }
-            }
-        }
-    }
-
-    /// يعدّل IPA على الجهاز ثم يرفعه بالقيم الجديدة (المانيفست يستخدم المعرّف الجديد)
-    private func patchAndUpload(_ v: Variant, file: URL, deleteFile: Bool, bundleID: String, version: String, icon: URL?, cert: Certificate, completion: (() -> Void)? = nil) {
-        transfers.upsert(Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .preparing))
-        let o = v.options
-        let bg = BackgroundTime.begin("patch")
-        Task.detached(priority: .userInitiated) {
-            defer { BackgroundTime.end(bg) }
-            do {
-                let patched = try IPAPatcher.patch(file, options: o, originalBundle: bundleID)
-                if deleteFile { try? FileManager.default.removeItem(at: file) }
-                await MainActor.run {
-                    // التعديلات انطبقت، فالسيرفر القديم يوقّع بس
-                    var keep = SignOptions(); keep.deleteAfter = o.deleteAfter
-                    let plain = Variant(key: v.key, title: v.title, options: keep)
-                    self.upload(plain, source: .local(patched), bundleID: o.bundleID.isEmpty ? bundleID : o.bundleID,
-                                version: o.version.isEmpty ? version : o.version, title: v.title, icon: icon, cert: cert, deleteSource: patched)
-                    completion?()
-                }
-            } catch {
-                await MainActor.run { self.transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) }; completion?() }
-            }
-        }
-    }
-
-    /// التنزيل خلص وكان ينتظر تعديل على الجهاز
+    /// التنزيل خلص وكان ينتظر التوقيع
     private func continuePrep(_ prep: Prep, file: URL) {
-        var remaining = prep.variants.count
-        for v in prep.variants {
-            patchAndUpload(v, file: file, deleteFile: false, bundleID: prep.bundleID, version: prep.version, icon: prep.icon, cert: prep.cert) {
-                remaining -= 1
-                if remaining == 0 { try? FileManager.default.removeItem(at: file) }
+        signVariants(prep.variants, file: file, deleteFile: true, cert: prep.cert, icon: prep.icon,
+                     bundleID: prep.bundleID, localID: prep.localID, install: prep.install)
+    }
+
+    private func signVariants(_ variants: [Variant], file: URL, deleteFile: Bool, cert: Certificate, icon: URL?,
+                              bundleID: String, localID: UUID?, install: Bool) {
+        let (p12, prof) = certFiles(cert)
+        let password = Keychain.get(cert.id.uuidString)
+        for v in variants {
+            var j = Job(id: v.key, kind: .sign, title: v.title, iconURL: icon, stage: .signing)
+            j.signingNote = "بالانتظار…"
+            transfers.upsert(j)
+        }
+        let bg = BackgroundTime.begin("sign")
+        Task {
+            defer { BackgroundTime.end(bg) }
+            for v in variants {
+                do {
+                    let key = v.key
+                    let signed = try await OnDeviceSigner.sign(
+                        ipa: file, p12: p12, profile: prof, password: password,
+                        options: v.options, originalBundle: bundleID
+                    ) { note in
+                        DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .signing; $0.signingNote = note } }
+                    }
+                    finishSign(v, signed: signed, localID: localID, install: install)
+                } catch {
+                    transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) }
+                    Notifier.post(title: v.title, body: error.localizedDescription)
+                }
             }
+            if deleteFile { try? FileManager.default.removeItem(at: file) }
         }
     }
 
-    private func finishSign(key: String, data: Data, status: Int) {
-        let title = transfers.job(key)?.title ?? "التطبيق"
-        let after = afterSign.removeValue(forKey: key)
-        switch Signer.parse(data, status: status) {
-        case .success(let manifest):
-            let install = Signer.installURL(manifest)
-            transfers.update(key) { $0.stage = .done; $0.progress = 1; $0.installURL = install }
-            if let id = after?.deleteLocal, let app = library.first(where: { $0.id == id }) { remove(app) }
-            if after?.install ?? autoInstall, let install {
-                if UIApplication.shared.applicationState == .active { UIApplication.shared.open(install) }
-                else { Notifier.post(title: title, body: "تم التوقيع. اضغط هنا للتثبيت.", installURL: install) }
-            }
-        case .failure(let e):
-            transfers.update(key) { $0.stage = .failed(e.localizedDescription) }
-            Notifier.post(title: title, body: e.localizedDescription)
+    private func finishSign(_ v: Variant, signed: URL, localID: UUID?, install: Bool) {
+        transfers.update(v.key) { $0.stage = .done; $0.progress = 1; $0.signingNote = nil; $0.signedFile = signed }
+        if v.options.deleteAfter, let id = localID, let app = library.first(where: { $0.id == id }) { remove(app) }
+        if install { InstallCenter.shared.installOrNotify(key: v.key, title: v.title, signedIPA: signed) }
+    }
+
+    /// يحذف الملفات الموقّعة القديمة (أكثر من يوم)
+    func cleanupSignedFiles() {
+        let dir = OnDeviceSigner.signedDir
+        let old = Date().addingTimeInterval(-86_400)
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let d = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if d < old { try? FileManager.default.removeItem(at: f) }
         }
     }
 
@@ -439,15 +391,4 @@ final class AppModel: ObservableObject {
         return bundle + String((0..<2).map { _ in chars.randomElement()! })
     }
 
-    // MARK: السيرفر
-    func checkServer() async {
-        guard let u = URL(string: server)?.appendingPathComponent("capabilities") else { serverOnline = false; return }
-        var r = URLRequest(url: u); r.timeoutInterval = 60
-        guard let (data, resp) = try? await URLSession.shared.data(for: r), let http = resp as? HTTPURLResponse else { serverOnline = false; return }
-        if http.statusCode == 200, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            serverVersion = (j["version"] as? Int) ?? 1; serverOnline = true
-        } else if http.statusCode == 404 {
-            serverVersion = 1; serverOnline = true   // سيرفر قديم بدون /capabilities
-        } else { serverOnline = false }
-    }
 }

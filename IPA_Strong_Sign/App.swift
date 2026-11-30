@@ -1,4 +1,5 @@
 import SwiftUI
+import SafariServices
 
 @main
 struct IPAStrongApp: App {
@@ -56,8 +57,16 @@ struct IPAStrongApp: App {
     }
 }
 
+/// صفحة التثبيت المحلية بزر Install (لما iOS يرفض فتح رابط التثبيت مباشرة)
+struct SafariSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
+}
+
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject private var installer = InstallCenter.shared
     @State private var tab = UserDefaults.standard.integer(forKey: "startTab") // يُستخدم لالتقاط صور الشاشات
     @State private var showIntro = true
 
@@ -75,6 +84,9 @@ struct RootView: View {
                     .transition(.opacity)
                     .zIndex(10)
             }
+        }
+        .sheet(isPresented: Binding(get: { installer.fallbackPage != nil }, set: { if !$0 { installer.fallbackPage = nil } })) {
+            if let u = installer.fallbackPage { SafariSheet(url: u).ignoresSafeArea() }
         }
         .sheet(isPresented: Binding(get: { !model.pendingCertFiles.isEmpty }, set: { if !$0 { model.pendingCertFiles = [] } })) {
             AddCertificateSheet(initial: model.pendingCertFiles).environmentObject(model)
@@ -96,7 +108,7 @@ struct RootView: View {
 struct FloatingJob: View {
     @EnvironmentObject var transfers: TransferCenter
     var body: some View {
-        if let job = transfers.jobs.first(where: { $0.isRunning || $0.installURL != nil }) {
+        if let job = transfers.jobs.first(where: { $0.isRunning || $0.isInstalling || $0.signedFile != nil }) {
             JobBanner(job: job).transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }

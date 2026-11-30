@@ -427,16 +427,8 @@ struct SettingsView: View {
                 } header: { Text("المصادر") }
 
                 Section {
-                    HStack {
-                        Text("خدمة التوقيع")
-                        Spacer()
-                        if checking { ProgressView() }
-                        else if let s = model.serverOnline {
-                            Label(s ? (model.serverVersion >= 2 ? "متصل" : "متصل") : "غير متصل", systemImage: s ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundStyle(s ? (model.serverVersion >= 2 ? Theme.ok : Theme.gold) : Theme.danger)
-                        }
-                    }
-                    Button("اختبار الاتصال") { checking = true; Task { await model.checkServer(); checking = false } }
+                    LabeledContent("التوقيع", value: "على الجهاز")
+                    LabeledContent("التثبيت", value: "Semi-Local · 127.0.0.1:8080")
                     Picker("الشهادة الافتراضية", selection: $model.defaultCertID) {
                         Text("بدون").tag(UUID?.none)
                         ForEach(model.certificates) { Text($0.name).tag(UUID?.some($0.id)) }
