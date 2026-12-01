@@ -314,7 +314,8 @@ final class AppModel: ObservableObject {
             if let p = files(dir).first(where: { $0.pathExtension.lowercased() == "p12" }) { found = (p, dir); break }
         }
         if found == nil, let p = files(root).first(where: { $0.pathExtension.lowercased() == "p12" }) { found = (p, root) }
-        guard let (p12, dir) = found, let p12Data = try? Data(contentsOf: p12) else { return }
+        guard let f = found, let p12Data = try? Data(contentsOf: f.p12) else { return }
+        let p12 = f.p12, dir = f.dir
 
         // البروفايل: من نفس المجلد، وإلا embedded.mobileprovision مال التطبيق
         let embedded = root.appendingPathComponent("embedded.mobileprovision")
