@@ -294,19 +294,40 @@ final class AppModel: ObservableObject {
 
     func certFiles(_ c: Certificate) -> (URL, URL) { (certsDir.appendingPathComponent(c.p12File), certsDir.appendingPathComponent(c.profileFile)) }
 
-    /// شهادة مدموجة داخل التطبيق (لنسخة خاصة بزبون): BundledCertificate/{cert.p12, profile.mobileprovision, password.txt}
-    /// تنضاف تلقائياً مرة وحدة أول ما ينفتح التطبيق، وتصير الشهادة الافتراضية.
+    /// شهادة مدموجة داخل التطبيق (من بوت الشهادات أو نسخة خاصة بزبون) — تنضاف تلقائياً مرة وحدة وتصير الافتراضية.
+    ///
+    /// يقبل (داخل StrongStore.app):
+    /// - المجلد: BundledCertificate/ أو Certificate/ أو Certificates/ أو جذر التطبيق
+    /// - ملف p12: أي ملف ‎*.p12 بالمجلد
+    /// - البروفايل: أي ‎*.mobileprovision بالمجلد — وإذا ماكو، يستخدم embedded.mobileprovision مال التطبيق نفسه
+    ///   (البوت يوقّع StrongStore بنفس الشهادة، فالبروفايل نفسه)
+    /// - كلمة السر: password.txt أو pass.txt أو password، أو مفتاح "password" بـ cert.json / certificate.json /
+    ///   cert.plist / certificate.plist. إذا ماكو: بدون كلمة سر.
     private func importBundledCertificate() {
-        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("BundledCertificate", isDirectory: true) else { return }
-        let p12 = dir.appendingPathComponent("cert.p12"), prof = dir.appendingPathComponent("profile.mobileprovision")
-        guard FileManager.default.fileExists(atPath: p12.path), FileManager.default.fileExists(atPath: prof.path),
-              let profData = try? Data(contentsOf: prof) else { return }
+        guard let root = Bundle.main.resourceURL else { return }
+        let fm = FileManager.default
+        func files(_ dir: URL) -> [URL] { (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] }
+
+        var found: (p12: URL, dir: URL)?
+        for name in ["BundledCertificate", "Certificate", "Certificates", "certificate", "cert"] {
+            let dir = root.appendingPathComponent(name, isDirectory: true)
+            if let p = files(dir).first(where: { $0.pathExtension.lowercased() == "p12" }) { found = (p, dir); break }
+        }
+        if found == nil, let p = files(root).first(where: { $0.pathExtension.lowercased() == "p12" }) { found = (p, root) }
+        guard let (p12, dir) = found, let p12Data = try? Data(contentsOf: p12) else { return }
+
+        // البروفايل: من نفس المجلد، وإلا embedded.mobileprovision مال التطبيق
+        let embedded = root.appendingPathComponent("embedded.mobileprovision")
+        let prof = files(dir).first(where: { $0.pathExtension.lowercased() == "mobileprovision" && $0.lastPathComponent != "embedded.mobileprovision" })
+            ?? (fm.fileExists(atPath: embedded.path) ? embedded : nil)
+        guard let prof, let profData = try? Data(contentsOf: prof) else { return }
+
         // نفس الشهادة ما تنضاف مرتين (حتى لو حذفها المستخدم بنفسه)
-        let stamp = SHA256.hash(data: profData).map { String(format: "%02x", $0) }.joined()
+        let stamp = SHA256.hash(data: p12Data + profData).map { String(format: "%02x", $0) }.joined()
         let done = UserDefaults.standard.stringArray(forKey: "bundledCertsImported") ?? []
         guard !done.contains(stamp) else { return }
-        let password = ((try? String(contentsOf: dir.appendingPathComponent("password.txt"), encoding: .utf8)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let password = Self.bundledPassword(in: dir)
         do {
             try addCertificate(p12: p12, profile: prof, password: password)
             if let c = certificates.first { defaultCertID = c.id }
@@ -315,6 +336,25 @@ final class AppModel: ObservableObject {
         } catch {
             flash("تعذّرت إضافة الشهادة المدموجة: \(error.localizedDescription)")
         }
+    }
+
+    private static func bundledPassword(in dir: URL) -> String {
+        for name in ["password.txt", "pass.txt", "password", "Password.txt"] {
+            if let s = try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8) {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        for name in ["cert.json", "certificate.json"] {
+            if let d = try? Data(contentsOf: dir.appendingPathComponent(name)),
+               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let p = (j["password"] ?? j["pass"]) as? String { return p }
+        }
+        for name in ["cert.plist", "certificate.plist"] {
+            if let d = try? Data(contentsOf: dir.appendingPathComponent(name)),
+               let j = try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any],
+               let p = (j["password"] ?? j["pass"]) as? String { return p }
+        }
+        return ""
     }
 
     func addCertificate(p12: URL, profile: URL, password: String) throws {
