@@ -52,9 +52,13 @@ enum OnDeviceSigner {
 
         stage("جارٍ التوقيع…")
         var ok = false
-        let started = Zsign.sign(appPath: app.path, provisionPath: profile.path, p12Path: p12.path,
+        var started = false
+        // نلتقط سجل zsign حتى نعرض السبب الحقيقي إذا فشل (بدل رسالة عامة)
+        let log = captureStdout {
+            started = Zsign.sign(appPath: app.path, provisionPath: profile.path, p12Path: p12.path,
                                  p12Password: password, adhoc: o.adhoc, removeProvision: o.rmProvision) { ok = $0 }
-        guard started, ok else { throw AppError.message("فشل التوقيع. تحقّق من الشهادة وكلمة المرور.") }
+        }
+        guard started, ok else { throw AppError.message(explain(log)) }
 
         stage("جارٍ إنشاء الملف الموقّع…")
         let out = signedDir.appendingPathComponent(UUID().uuidString + ".ipa")
@@ -68,6 +72,51 @@ enum OnDeviceSigner {
             throw AppError.message("تعذّر إنشاء الملف الموقّع.")
         }
         return out
+    }
+
+    // MARK: سبب الفشل من سجل zsign
+
+    /// يحوّل رسالة zsign لسبب واضح بالعربي
+    static func explain(_ log: String) -> String {
+        let lines = log.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        let errors = lines.filter { $0.hasPrefix(">>>") && ($0.contains("Can't") || $0.contains("Failed") || $0.contains("failed") || $0.contains("Invalid") || $0.contains("error") || $0.contains("Error")) }
+        let text = errors.joined(separator: " ")
+        if text.contains("Can't load p12") { return "فشل التوقيع: كلمة سر الشهادة غلط أو ملف p12 تالف. احذف الشهادة وضيفها من جديد." }
+        if text.contains("paired certificate") { return "فشل التوقيع: ملف p12 والبروفايل مو من نفس الشهادة. احذف الشهادة وضيف الملفين الصحيحين." }
+        if text.contains("provision file") || text.contains("TeamId") { return "فشل التوقيع: ملف البروفايل (mobileprovision) تالف أو ناقص." }
+        if text.contains("subject common name") { return "فشل التوقيع: الشهادة ناقصة (بدون اسم). جرّب شهادة ثانية." }
+        if let last = errors.last {
+            let clean = last.replacingOccurrences(of: ">>>", with: "").replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+            return "فشل التوقيع: \(clean.trimmingCharacters(in: .whitespaces))"
+        }
+        return "فشل التوقيع. تحقّق من الشهادة وكلمة المرور."
+    }
+
+    /// يلتقط اللي ينكتب على stdout خلال body (zsign يكتب سجله هناك). التوقيع يمشي واحد ورا الثاني، فهذا آمن.
+    private static func captureStdout(_ body: () -> Void) -> String {
+        let pipe = Pipe()
+        let lock = NSLock()
+        var collected = Data()
+        pipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            lock.lock()
+            collected.append(d)
+            if collected.count > 256 * 1024 { collected = collected.suffix(128 * 1024) }   // آخر السجل يكفي
+            lock.unlock()
+        }
+        fflush(stdout)
+        let saved = dup(STDOUT_FILENO)
+        dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+        body()
+        fflush(stdout)
+        dup2(saved, STDOUT_FILENO)
+        close(saved)
+        try? pipe.fileHandleForWriting.close()
+        pipe.fileHandleForReading.readabilityHandler = nil
+        let rest = pipe.fileHandleForReading.readDataToEndOfFile()
+        lock.lock(); collected.append(rest); let out = collected; lock.unlock()
+        try? pipe.fileHandleForReading.close()
+        return String(decoding: out, as: UTF8.self)
     }
 
     // MARK: حقن dylib

@@ -317,18 +317,28 @@ final class AppModel: ObservableObject {
         guard let f = found, let p12Data = try? Data(contentsOf: f.p12) else { return }
         let p12 = f.p12, dir = f.dir
 
-        // البروفايل: من نفس المجلد، وإلا embedded.mobileprovision مال التطبيق
+        let password = Self.bundledPassword(in: dir)
+
+        // البروفايل: كل الموجودين (بالمجلد، وembedded.mobileprovision مال التطبيق) — ونختار اللي يطابق شهادة الـ p12 فعلاً.
+        // إذا اخترنا بروفايل مو مال نفس الشهادة، zsign يرفض يوقّع.
         let embedded = root.appendingPathComponent("embedded.mobileprovision")
-        let prof = files(dir).first(where: { $0.pathExtension.lowercased() == "mobileprovision" && $0.lastPathComponent != "embedded.mobileprovision" })
-            ?? (fm.fileExists(atPath: embedded.path) ? embedded : nil)
-        guard let prof, let profData = try? Data(contentsOf: prof) else { return }
+        var candidates = files(dir).filter { $0.pathExtension.lowercased() == "mobileprovision" && $0.lastPathComponent != "embedded.mobileprovision" }
+        if fm.fileExists(atPath: embedded.path) { candidates.append(embedded) }
+        let loaded = candidates.compactMap { u in (try? Data(contentsOf: u)).map { (u, $0) } }
+        guard !loaded.isEmpty else { return }
+        let verdicts = loaded.map { CertPairing.matches(p12: p12Data, password: password, profile: $0.1) }
+        guard let pick = loaded.indices.first(where: { verdicts[$0] == true })
+                ?? loaded.indices.first(where: { verdicts[$0] == nil }) else {
+            flash("الشهادة المدموجة ما تطابق أي بروفايل داخل التطبيق — ضيفها يدوياً")
+            return
+        }
+        let prof = loaded[pick].0, profData = loaded[pick].1
 
         // نفس الشهادة ما تنضاف مرتين (حتى لو حذفها المستخدم بنفسه)
         let stamp = SHA256.hash(data: p12Data + profData).map { String(format: "%02x", $0) }.joined()
         let done = UserDefaults.standard.stringArray(forKey: "bundledCertsImported") ?? []
         guard !done.contains(stamp) else { return }
 
-        let password = Self.bundledPassword(in: dir)
         do {
             try addCertificate(p12: p12, profile: prof, password: password)
             if let c = certificates.first { defaultCertID = c.id }
@@ -365,6 +375,9 @@ final class AppModel: ObservableObject {
         }
         let p12Data = try read(p12), profData = try read(profile)
         try P12Validator.check(p12Data, password: password, profile: profData)
+        if CertPairing.matches(p12: p12Data, password: password, profile: profData) == false {
+            throw AppError.message("ملف p12 والبروفايل (mobileprovision) مو من نفس الشهادة. اختار الملفين اللي جو ويا بعض.")
+        }
         let info = try ProvisionParser.parse(profData)
         let id = UUID()
         try p12Data.write(to: certsDir.appendingPathComponent(id.uuidString + ".p12"))

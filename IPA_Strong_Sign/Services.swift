@@ -79,6 +79,34 @@ struct ProvisionInfo {
     var appIDPrefix: String
 }
 
+// MARK: - هل ملف p12 والبروفايل من نفس الشهادة؟
+
+enum CertPairing {
+    /// الشهادات اللي البروفايل يسمح بيها (DER)
+    static func developerCertificates(_ profile: Data) -> [Data] {
+        guard let start = profile.range(of: Data("<?xml".utf8)),
+              let end = profile.range(of: Data("</plist>".utf8), in: start.lowerBound..<profile.endIndex),
+              let dict = try? PropertyListSerialization.propertyList(from: profile.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any]
+        else { return [] }
+        return (dict["DeveloperCertificates"] as? [Data]) ?? []
+    }
+
+    /// true = متطابقين، false = مو متطابقين، nil = ما نكدر نعرف (iOS ما فهم صيغة p12 — محرك التوقيع يقرر)
+    static func matches(p12: Data, password: String, profile: Data) -> Bool? {
+        var items: CFArray?
+        guard SecPKCS12Import(p12 as CFData, [kSecImportExportPassphrase as String: password] as CFDictionary, &items) == errSecSuccess,
+              let first = (items as? [[String: Any]])?.first,
+              let idRef = first[kSecImportItemIdentity as String] else { return nil }
+        let identity = idRef as! SecIdentity
+        var cert: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert else { return nil }
+        let der = SecCertificateCopyData(cert) as Data
+        let allowed = developerCertificates(profile)
+        guard !allowed.isEmpty else { return nil }
+        return allowed.contains(der)
+    }
+}
+
 enum ProvisionParser {
     static func parse(_ data: Data) throws -> ProvisionInfo {
         guard let start = data.range(of: Data("<?xml".utf8)), let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex) else {
