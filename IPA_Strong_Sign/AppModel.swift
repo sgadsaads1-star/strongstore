@@ -66,6 +66,7 @@ final class AppModel: ObservableObject {
 
         transfers.onDownloaded = { [weak self] key, file in self?.finishDownload(key: key, file: file) }
         transfers.restore()
+        OnDeviceSigner.removeLeftoverWorkDirs()
         cleanupSignedFiles()
         loadJournalAndResume()
         importBundledCertificate()

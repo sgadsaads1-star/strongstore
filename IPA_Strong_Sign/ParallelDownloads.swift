@@ -26,7 +26,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     private let q = DispatchQueue(label: "com.ipastrong.sign.parallel")
     private var states: [String: State] = [:]
     private struct Running { let key: String; let part: Int; let fh: FileHandle; var ok = false }
-    private var running: [Int: Running] = [:]          // taskIdentifier → جزء
+    private var running: [ObjectIdentifier: Running] = [:]   // الطلب → جزء (taskIdentifier يتكرر بين الجلسات)
     private var retries: [String: Int] = [:]           // "key#part" → محاولات متتالية بدون تقدّم
     private var attemptStart: [String: Int64] = [:]    // "key#part" → النقطة اللي بدت منها آخر محاولة
     private var shown: [String: Double] = [:]          // آخر نسبة انعرضت (ما ترجع لورا)
@@ -47,7 +47,11 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     private var bgWritten: [String: [Int: Int64]] = [:]
     private static let defaultsKey = "parallelDownloads"
 
-    private lazy var session: URLSession = {
+    /// كل جزء بجلسة مستقلة = اتصال TCP مستقل. بجلسة وحدة iOS يجمع كل الأجزاء على اتصال HTTP/2 واحد
+    /// (سيرفرات GitHub تدعم HTTP/2)، فالـ 8 أجزاء تتقاسم نفس سرعة الاتصال الواحد وأي ضياع بالشبكة يوقفها كلها.
+    private lazy var sessions: [URLSession] = (0..<Self.maxConnections).map { _ in makeSession() }
+
+    private func makeSession() -> URLSession {
         let c = URLSessionConfiguration.default
         c.httpMaximumConnectionsPerHost = Self.maxConnections
         c.timeoutIntervalForRequest = 120
@@ -56,7 +60,13 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         c.urlCache = nil
         let oq = OperationQueue(); oq.maxConcurrentOperationCount = 1; oq.underlyingQueue = q
         return URLSession(configuration: c, delegate: self, delegateQueue: oq)
-    }()
+    }
+
+    private func allTasks(_ body: @escaping ([URLSessionTask]) -> Void) {
+        let g = DispatchGroup(); var all: [URLSessionTask] = []; let lock = NSLock()
+        for s in sessions { g.enter(); s.getAllTasks { t in lock.lock(); all += t; lock.unlock(); g.leave() } }
+        g.notify(queue: q) { body(all) }
+    }
 
     private var transfers: TransferCenter { .shared }
 
@@ -127,8 +137,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         let p = st.parts[i]
         var r = URLRequest(url: st.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         r.setValue("bytes=\(p.pos)-\(p.end)", forHTTPHeaderField: "Range")
-        let t = session.dataTask(with: r)
-        running[t.taskIdentifier] = Running(key: key, part: i, fh: fh)
+        let t = sessions[i % sessions.count].dataTask(with: r)
+        running[ObjectIdentifier(t)] = Running(key: key, part: i, fh: fh)
         t.priority = URLSessionTask.highPriority
         t.resume()
     }
@@ -139,17 +149,17 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         // لازم 206 ويبدأ بالضبط من النقطة اللي طلبناها — بعض السيرفرات/الكاش ترجّع قطعة ثانية
         guard let http = response as? HTTPURLResponse, http.statusCode == 206,
-              var r = running[dataTask.taskIdentifier], let st = states[r.key],
+              var r = running[ObjectIdentifier(dataTask)], let st = states[r.key],
               Self.rangeStart(http) == st.parts[r.part].pos else {
             completionHandler(.cancel); return
         }
-        r.ok = true; running[dataTask.taskIdentifier] = r
+        r.ok = true; running[ObjectIdentifier(dataTask)] = r
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         // بعد الانتقال للخلفية ما نكتب: جلسة الخلفية تكمل من النقطة اللي انحفظت
-        guard let r = running[dataTask.taskIdentifier], var st = states[r.key], !st.inBackground else { return }
+        guard let r = running[ObjectIdentifier(dataTask)], var st = states[r.key], !st.inBackground else { return }
         let p = st.parts[r.part]
         let room = p.end - p.pos + 1
         guard room > 0 else { return }
@@ -161,7 +171,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let r = running.removeValue(forKey: task.taskIdentifier) else { return }
+        guard let r = running.removeValue(forKey: ObjectIdentifier(task)) else { return }
         try? r.fh.close()
         guard let st = states[r.key] else { return }
         if st.inBackground { persist(); return }                  // انتقل لجلسة الخلفية — مو خطأ
@@ -239,11 +249,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     }
 
     private func cancelTasks(_ key: String) {
-        session.getAllTasks { [weak self] tasks in
-            self?.q.async {
-                guard let self else { return }
-                for t in tasks where self.running[t.taskIdentifier]?.key == key { t.cancel() }
-            }
+        allTasks { [weak self] tasks in
+            guard let self else { return }
+            for t in tasks where self.running[ObjectIdentifier(t)]?.key == key { t.cancel() }
         }
     }
 
@@ -275,7 +283,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
                 }
             }
             persist()
-            session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+            allTasks { tasks in tasks.forEach { $0.cancel() } }
         }
     }
 

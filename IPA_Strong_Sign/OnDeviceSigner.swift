@@ -34,10 +34,17 @@ enum OnDeviceSigner {
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: work) }
 
+        // المساحة قبل كل شي: فك + ضغط تطبيق كبير (إنستا/تيك توك) يحتاج 2–3 جيگا، ولمن تخلص المساحة
+        // الفك أو الضغط يفشل ويطلع كأنه "ملف تالف" وهو مو تالف
+        try ensureSpace(for: src)
+
         stage("جارٍ فك الملف…")
         // مع فحص CRC: أي تلف بالملف ينكشف هنا بدل ما يطلع تطبيق موقّع خربان
         do { try fm.unzipItem(at: src, to: work) }
-        catch { throw AppError.message("الملف تالف أو ناقص — احذفه ونزّله مرة ثانية.") }
+        catch {
+            if let msg = spaceMessage(after: error) { throw AppError.message(msg) }
+            throw AppError.message("الملف تالف أو ناقص — احذفه ونزّله مرة ثانية.")
+        }
         let payload = work.appendingPathComponent("Payload", isDirectory: true)
         guard let appName = try? fm.contentsOfDirectory(atPath: payload.path).first(where: { $0.hasSuffix(".app") }) else {
             // الفك "نجح" بس ما طلع شي = قائمة محتويات الملف تالفة
@@ -69,9 +76,77 @@ enum OnDeviceSigner {
         do { try fm.zipItem(at: payload, to: out, shouldKeepParent: true, compressionMethod: method) }
         catch {
             try? fm.removeItem(at: out); try? fm.removeItem(at: SignedIPAReader.sidecar(for: out))
+            if let msg = spaceMessage(after: error) { throw AppError.message(msg) }
             throw AppError.message("تعذّر إنشاء الملف الموقّع.")
         }
         return out
+    }
+
+    // MARK: المساحة
+
+    static func freeBytes() -> Int64 {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let v = try? docs.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let n = v?.volumeAvailableCapacityForImportantUsage, n > 0 { return n }
+        if let n = v?.volumeAvailableCapacity { return Int64(n) }
+        return Int64.max
+    }
+
+    private static func gb(_ n: Int64) -> String { String(format: "%.1f", Double(n) / 1_073_741_824) }
+
+    /// المساحة اللي يحتاجها التوقيع: التطبيق مفكوك + الملف الموقّع + هامش
+    static func requiredBytes(for ipa: URL) -> Int64 {
+        var unpacked: Int64 = 0
+        if let archive = try? Archive(url: ipa, accessMode: .read) {
+            for entry in archive { unpacked += Int64(entry.uncompressedSize) }
+        }
+        if unpacked == 0 {
+            unpacked = Int64((try? ipa.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) * 2
+        }
+        let output = ArchiveSettings.compress ? unpacked * 6 / 10 : unpacked
+        return unpacked + output + 300 * 1_048_576
+    }
+
+    /// إذا المساحة ما تكفي: نمسح الملفات الموقّعة القديمة (أكثر من 30 دقيقة) ونعيد الفحص
+    private static func ensureSpace(for ipa: URL) throws {
+        let need = requiredBytes(for: ipa)
+        if freeBytes() >= need { return }
+        removeSignedFiles(olderThan: 30 * 60)
+        let free = freeBytes()
+        if free >= need { return }
+        throw AppError.message("مساحة الآيفون ما تكفي: التوقيع يحتاج \(gb(need)) جيگا فاضية وعندك \(gb(free)) بس. فضّي مساحة (صور، فيديوهات، تطبيقات) وجرّب مرة ثانية — الملف مو تالف.")
+    }
+
+    /// فشل فك/ضغط: إذا السبب خلوص المساحة نگول هيچ بدل "تالف"
+    private static func spaceMessage(after error: Error) -> String? {
+        var e: NSError? = error as NSError
+        while let cur = e {
+            if (cur.domain == NSCocoaErrorDomain && cur.code == NSFileWriteOutOfSpaceError) ||
+               (cur.domain == NSPOSIXErrorDomain && cur.code == Int(ENOSPC)) { break }
+            e = cur.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        if e == nil && freeBytes() > 300 * 1_048_576 { return nil }
+        return "مساحة الآيفون خلصت أثناء التوقيع (باقي \(gb(freeBytes())) جيگا). فضّي مساحة وجرّب مرة ثانية — الملف مو تالف."
+    }
+
+    static func removeSignedFiles(olderThan age: TimeInterval) {
+        let fm = FileManager.default
+        let limit = Date().addingTimeInterval(-age)
+        for f in (try? fm.contentsOfDirectory(at: signedDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let d = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if d < limit { try? fm.removeItem(at: f) }
+        }
+    }
+
+    /// إذا النظام سكّر التطبيق بنص التوقيع، مجلد العمل (ممكن 1 جيگا وأكثر) يبقى بالـ tmp للأبد.
+    /// ينادى عند التشغيل بس، قبل ما يبدي أي توقيع.
+    static func removeLeftoverWorkDirs() {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        for name in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []
+        where name.hasPrefix("sign-") || name.hasPrefix("p12check-") || name.hasPrefix("import-") {
+            try? fm.removeItem(at: tmp.appendingPathComponent(name))
+        }
     }
 
     // MARK: سبب الفشل من سجل zsign
