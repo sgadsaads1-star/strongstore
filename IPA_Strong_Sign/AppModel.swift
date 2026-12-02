@@ -253,6 +253,8 @@ final class AppModel: ObservableObject {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do { try addIPA(at: url, move: false, origin: "imported"); ok += 1 }
             catch { flash("\(url.lastPathComponent): \(error.localizedDescription)") }
+            // "فتح بواسطة" ينسخ الملف لـ Documents/Inbox: بعد ما انضاف للمكتبة ما نحتاج النسخة الثانية
+            if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
         }
         if ok > 0 { flash(ok == 1 ? "تمت إضافة التطبيق للمكتبة" : "تمت إضافة \(ok) تطبيقات") }
     }

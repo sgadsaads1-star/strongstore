@@ -114,7 +114,6 @@ struct LibraryView: View {
                     .contentShape(Rectangle())
                     .contextMenu {
                         Button { signTarget = a } label: { Label("توقيع وتثبيت", systemImage: "signature") }
-                        ShareLink(item: model.fileURL(a)) { Label("مشاركة ملف IPA", systemImage: "square.and.arrow.up") }
                         Button(role: .destructive) { withAnimation { model.remove(a) } } label: { Label("حذف", systemImage: "trash") }
                     }
                     Divider().padding(.leading, 68)

@@ -412,7 +412,8 @@ struct AppDetailView: View {
                         HStack {
                             GetButton(app: app, big: true)
                             Spacer()
-                            ShareLink(item: app.downloadURL ?? URL(string: "https://t.me/ipastrong")!) {
+                            // نشارك اسم التطبيق وقناة المتجر — مو رابط ملف IPA، حتى التطبيقات ما تطلع برّه المتجر
+                            ShareLink(item: URL(string: "https://t.me/ipastrong")!, message: Text("\(app.name) — متوفر على StrongStore")) {
                                 Image(systemName: "square.and.arrow.up").font(.system(size: 19)).foregroundStyle(Theme.accent)
                             }
                         }
@@ -568,12 +569,14 @@ struct SearchView: View {
     @State private var query = ""
     @State private var results: [CatalogApp] = []
     @State private var searching = false
+    @State private var filter: SearchFilter = .all
+    @State private var limit = 150
     private let suggestions = ["انستغرام", "تيك توك", "واتساب", "يوتيوب", "سناب", "ببجي", "ماينكرافت", "سبوتيفاي", "نتفلكس", "تيليجرام"]
 
     var body: some View {
         NavigationStack {
             Group {
-                if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                if query.trimmingCharacters(in: .whitespaces).isEmpty && filter == .all {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24) {
                             VStack(alignment: .leading, spacing: 0) {
@@ -601,13 +604,28 @@ struct SearchView: View {
                     if results.isEmpty && searching {
                         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if results.isEmpty {
-                        EmptyState(symbol: "magnifyingglass", title: "لا توجد نتائج", message: "جرّب اسمًا آخر بالعربية أو الإنجليزية.")
+                        EmptyState(symbol: "magnifyingglass", title: "لا توجد نتائج",
+                                   message: filter == .all ? "جرّب اسمًا آخر بالعربية أو الإنجليزية." : "ماكو نتائج ضمن «\(filter.title)». جرّب فلتر ثاني أو «الكل».")
                             .frame(maxHeight: .infinity)
                     } else {
                         List {
                             Section {
-                                ForEach(results.prefix(150)) { a in AppRow(app: a).listRowBackground(Theme.paper) }
-                            } header: { Text("\(results.count) نتيجة") }
+                                ForEach(results.prefix(limit)) { a in AppRow(app: a).listRowBackground(Theme.paper) }
+                                if results.count > limit {
+                                    Button("عرض المزيد") { limit += 150 }.frame(maxWidth: .infinity).listRowBackground(Theme.paper)
+                                }
+                            } header: {
+                                HStack {
+                                    Text("\(results.count) نتيجة")
+                                    Spacer()
+                                    if filter != .all {
+                                        Button { filter = .all } label: {
+                                            Label(filter.title, systemImage: "xmark.circle.fill").font(.system(size: 12, weight: .semibold))
+                                        }
+                                        .foregroundStyle(Theme.accent)
+                                    }
+                                }
+                            }
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
@@ -619,14 +637,19 @@ struct SearchView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "تطبيقات، ألعاب، نسخ بلس…")
             .autocorrectionDisabled()
             .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
+            .toolbar { ToolbarItem(placement: .navigationBarLeading) { SearchFilterMenu(selection: $filter) } }
             // البحث يبدأ بعد ما توقف كتابة (0.25 ث) ويشتغل بالخلفية — الكتابة تبقى سلسة
-            .task(id: "\(query)|\(model.catalog.count)") {
-                let q = query, catalog = model.catalog
-                guard !q.trimmingCharacters(in: .whitespaces).isEmpty else { results = []; return }
-                searching = true
+            .task(id: "\(query)|\(filter.rawValue)|\(model.catalog.count)") {
+                let q = query, catalog = model.catalog, f = filter
+                let empty = q.trimmingCharacters(in: .whitespaces).isEmpty
+                guard !empty || f != .all else { results = []; return }
+                searching = true; limit = 150
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard !Task.isCancelled else { return }
-                let r = await Task.detached(priority: .userInitiated) { AppModel.search(q, in: catalog) }.value
+                // بدون كلمة بحث + فلتر = كل تطبيقات الفلتر
+                let r = await Task.detached(priority: .userInitiated) {
+                    SearchFilter.apply(f, to: empty ? catalog : AppModel.search(q, in: catalog))
+                }.value
                 guard !Task.isCancelled else { return }
                 results = r; searching = false
             }
