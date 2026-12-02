@@ -47,7 +47,6 @@ struct TodayView: View {
                             if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games) }
                             ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst().prefix(4)))
                             if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
-                            BrandCard()
                         }
                     }
                 }
@@ -194,33 +193,6 @@ struct ListCard: View {
             .card(radius: 24)
             .padding(.horizontal, 20)
         }
-    }
-}
-
-struct BrandCard: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image("Owner").resizable().scaledToFill().frame(width: 36, height: 36).clipShape(Circle())
-                    .overlay(Circle().stroke(.white.opacity(0.3), lineWidth: 1))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("STRONGSTORE").font(.system(size: 12, weight: .bold)).tracking(2).foregroundStyle(.white.opacity(0.7))
-                    Text(Owner.handle).font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
-                }
-            }
-            Text("جاهز للاشتراك؟").font(Theme.display(28, .heavy)).foregroundStyle(.white)
-            Text("شهادة سنوية بضمان يصل إلى 10 أشهر، والمكتبة كاملة بين يديك.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
-            Link(destination: URL(string: "https://t.me/ipastrong")!) {
-                Label("قناة المتجر", systemImage: "paperplane.fill")
-                    .font(.system(size: 15, weight: .bold, design: .rounded)).foregroundStyle(Color(hex: 0x0B1118))
-                    .padding(.horizontal, 20).padding(.vertical, 12).background(.white, in: Capsule())
-            }
-            .padding(.top, 6)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.night, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .padding(.horizontal, 20)
     }
 }
 
