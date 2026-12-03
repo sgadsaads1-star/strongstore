@@ -539,7 +539,7 @@ struct AppDetailView: View {
 
 struct SearchView: View {
     @EnvironmentObject var model: AppModel
-    @State private var query = ""
+    @State private var query = UserDefaults.standard.string(forKey: "searchQuery") ?? "" // يُستخدم لالتقاط صور الشاشات
     @State private var results: [CatalogApp] = []
     @State private var searching = false
     @State private var filter: SearchFilter = .all
@@ -549,9 +549,12 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if query.trimmingCharacters(in: .whitespaces).isEmpty && filter == .all {
+                if let ref = AppStoreLink.parse(query) {
+                    AppStoreLinkView(ref: ref)
+                } else if query.trimmingCharacters(in: .whitespaces).isEmpty && filter == .all {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24) {
+                            AppStorePasteCard(query: $query).padding(.horizontal, 20)
                             VStack(alignment: .leading, spacing: 0) {
                                 Text("اقتراحات").font(Theme.display(22)).padding(.bottom, 6)
                                 ForEach(suggestions, id: \.self) { s in
@@ -607,7 +610,7 @@ struct SearchView: View {
             }
             .background(Theme.paper.ignoresSafeArea())
             .navigationTitle("البحث")
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "تطبيقات، ألعاب، نسخ بلس…")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "تطبيقات، ألعاب، أو رابط App Store")
             .autocorrectionDisabled()
             .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
             .toolbar { ToolbarItem(placement: .navigationBarLeading) { SearchFilterMenu(selection: $filter) } }
@@ -616,6 +619,7 @@ struct SearchView: View {
                 let q = query, catalog = model.catalog, f = filter
                 let empty = q.trimmingCharacters(in: .whitespaces).isEmpty
                 guard !empty || f != .all else { results = []; return }
+                guard AppStoreLink.parse(q) == nil else { results = []; searching = false; return }
                 searching = true; limit = 150
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard !Task.isCancelled else { return }

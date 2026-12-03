@@ -1,7 +1,8 @@
 import Foundation
 import UIKit
 
-/// تنزيل سريع: الملف ينقسم لقطع وتنزل بنفس الوقت (لحد 8 اتصالات)، مثل برامج التنزيل.
+/// تنزيل سريع: الملف ينقسم لقطع وتنزل بنفس الوقت (لحد 12 اتصال)، مثل برامج التنزيل.
+/// الاتصال اللي يخلص قطعته يقسم أكبر قطعة باقية ويساعد بيها، فآخر التنزيل ما يبقى معلّق على اتصال واحد بطيء.
 /// السيرفرات مثل GitHub تحدّد سرعة كل اتصال، فعدة اتصالات = سرعة أعلى بكثير.
 /// - والتطبيق مفتوح: القطع تنزل بجلسة عادية وتنكتب مباشرة بمكانها بالملف.
 /// - من تطلع من التطبيق: الأجزاء الباقية تنتقل لجلسة الخلفية (كل جزء طلب Range) وتكمل.
@@ -10,8 +11,9 @@ import UIKit
 final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     static let shared = ParallelDownloads()
 
-    static let maxConnections = 8
+    static let maxConnections = 12
     static let minPartSize: Int64 = 4 << 20       // 4 م.ب لكل قطعة على الأقل
+    static let minStealSize: Int64 = 1 << 20      // نقسم قطعة شغالة بس إذا كل نص يبقى 1 م.ب أو أكثر
     static let minParallelSize: Int64 = 8 << 20   // أصغر من 8 م.ب: اتصال واحد يكفي
 
     struct Part: Codable { var start: Int64; var end: Int64; var pos: Int64; var isDone: Bool { pos > end } }
@@ -20,12 +22,13 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         var url: URL; var total: Int64; var target: String
         var parts: [Part]
         var inBackground = false
+        var started: Date?
         var downloaded: Int64 { parts.reduce(0) { $0 + ($1.pos - $1.start) } }
     }
 
     private let q = DispatchQueue(label: "com.ipastrong.sign.parallel")
     private var states: [String: State] = [:]
-    private struct Running { let key: String; let part: Int; let fh: FileHandle; var ok = false }
+    private struct Running { let key: String; let part: Int; let session: Int; let fh: FileHandle; var ok = false }
     private var running: [ObjectIdentifier: Running] = [:]   // الطلب → جزء (taskIdentifier يتكرر بين الجلسات)
     private var retries: [String: Int] = [:]           // "key#part" → محاولات متتالية بدون تقدّم
     private var attemptStart: [String: Int64] = [:]    // "key#part" → النقطة اللي بدت منها آخر محاولة
@@ -126,19 +129,29 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         var s: Int64 = 0
         while s < total { let e = min(total - 1, s + size - 1); parts.append(Part(start: s, end: e, pos: s)); s = e + 1 }
 
-        states[key] = State(key: key, title: title, icon: icon?.absoluteString, url: url, total: total, target: target.path, parts: parts)
+        states[key] = State(key: key, title: title, icon: icon?.absoluteString, url: url, total: total, target: target.path, parts: parts, started: Date())
         persist()
         for i in parts.indices { launch(key, part: i) }
     }
 
-    private func launch(_ key: String, part i: Int) {
-        guard let st = states[key], i < st.parts.count, !st.parts[i].isDone,
+    /// الجلسة الأقل استخداماً: كل قطعة على اتصال مستقل قدر الإمكان
+    private func freeSession() -> Int {
+        var use = [Int](repeating: 0, count: sessions.count)
+        for r in running.values { use[r.session] += 1 }
+        return use.indices.min { use[$0] < use[$1] } ?? 0
+    }
+
+    private func launch(_ key: String, part i: Int, session: Int? = nil) {
+        guard let st = states[key], !st.inBackground, i < st.parts.count, !st.parts[i].isDone,
+              // نفس القطعة ما تنطلب مرتين بنفس الوقت
+              !running.values.contains(where: { $0.key == key && $0.part == i }),
               let fh = FileHandle(forWritingAtPath: st.target) else { return }
         let p = st.parts[i]
         var r = URLRequest(url: st.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         r.setValue("bytes=\(p.pos)-\(p.end)", forHTTPHeaderField: "Range")
-        let t = sessions[i % sessions.count].dataTask(with: r)
-        running[ObjectIdentifier(t)] = Running(key: key, part: i, fh: fh)
+        let si = session ?? freeSession()
+        let t = sessions[si].dataTask(with: r)
+        running[ObjectIdentifier(t)] = Running(key: key, part: i, session: si, fh: fh)
         t.priority = URLSessionTask.highPriority
         t.resume()
     }
@@ -162,12 +175,14 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         guard let r = running[ObjectIdentifier(dataTask)], var st = states[r.key], !st.inBackground else { return }
         let p = st.parts[r.part]
         let room = p.end - p.pos + 1
-        guard room > 0 else { return }
+        // القطعة خلصت (أو انقسمت ونصها الثاني صار لاتصال ثاني): نوقف الطلب بدل ما ينزل بيانات زايدة
+        guard room > 0 else { dataTask.cancel(); return }
         let chunk = Int64(data.count) > room ? data.prefix(Int(room)) : data
         do { try r.fh.seek(toOffset: UInt64(p.pos)); try r.fh.write(contentsOf: chunk) } catch { dataTask.cancel(); return }
         st.parts[r.part].pos += Int64(chunk.count)
         states[r.key] = st
         report(r.key, st)
+        if st.parts[r.part].isDone { dataTask.cancel() }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -177,7 +192,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         if st.inBackground { persist(); return }                  // انتقل لجلسة الخلفية — مو خطأ
         if st.parts[r.part].isDone {
             persist()
-            if st.parts.allSatisfy(\.isDone) { finish(r.key) }
+            if st.parts.allSatisfy(\.isDone) { finish(r.key) } else { steal(r.key, session: r.session) }
             return
         }
         // الجزء ما كمل: نكمل من نفس النقطة (البيانات المنكتبة ما تضيع)
@@ -191,6 +206,23 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         } else {
             fail(r.key, (error as NSError?)?.localizedDescription ?? "انقطع التنزيل")
         }
+    }
+
+    /// اتصال فرغ: ياخذ النص الثاني من أكبر قطعة باقية وينزله بنفس الوقت
+    private func steal(_ key: String, session: Int) {
+        guard var st = states[key], !st.inBackground else { return }
+        var best = -1, bestLeft: Int64 = 0
+        for (i, p) in st.parts.enumerated() where !p.isDone && p.end - p.pos + 1 > bestLeft {
+            best = i; bestLeft = p.end - p.pos + 1
+        }
+        guard best >= 0, bestLeft >= Self.minStealSize * 2 else { return }
+        let old = st.parts[best]
+        let mid = old.pos + bestLeft / 2
+        st.parts[best].end = mid - 1
+        st.parts.append(Part(start: mid, end: old.end, pos: mid))
+        states[key] = st
+        persist()
+        launch(key, part: st.parts.count - 1, session: session)
     }
 
     private func report(_ key: String, _ st: State) {
@@ -216,6 +248,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         let dest = part.deletingPathExtension().appendingPathExtension("ipa")
         do { try FileManager.default.moveItem(at: part, to: dest) }
         catch { DispatchQueue.main.async { self.transfers.update(key) { $0.stage = .failed("تعذّر حفظ الملف") } }; return }
+        #if DEBUG
+        SelfTest.parallelFinished(file: dest, state: st)
+        #endif
         // نتأكد إن الملف المجمّع IPA سليم قبل ما نسلّمه. إذا لا: نعيد التنزيل باتصال واحد تلقائياً
         DispatchQueue.global(qos: .userInitiated).async {
             if (try? IPAReader.read(dest)) != nil {

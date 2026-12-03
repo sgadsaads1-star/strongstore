@@ -22,6 +22,7 @@ jobs:
         run: |
           set -x
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone') and 'Pro' in x['name']))")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
           APP=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app | head -1)
           xcrun simctl install "$UDID" "$APP"
@@ -32,7 +33,43 @@ jobs:
             sleep $([ $T = 0 ] && echo 30 || echo 14)
             xcrun simctl io "$UDID" screenshot shots/tab$T.png
           done
+      - name: App Store link search
+        run: |
+          set -x
+          # تطبيق موجود بالمتجر (Instagram ونسخه)، وتطبيق غالباً مو موجود (يطلع زر الطلب)
+          N=0
+          for L in "https://apps.apple.com/us/app/instagram/id389801252" "https://apps.apple.com/iq/app/apple-developer/id640199958?l=ar"; do
+            N=$((N+1))
+            xcrun simctl terminate "$UDID" com.ipastrong.sign || true
+            xcrun simctl launch "$UDID" com.ipastrong.sign -startTab 4 -searchQuery "$L"
+            sleep 30
+            xcrun simctl io "$UDID" screenshot shots/appstore-link-$N.png
+          done
+      - name: Parallel download matches the original file
+        env:
+          TEST_URL: https://github.com/OatmealDome/dolphin/releases/download/3.2.1/DolphiniOS-NJB-3.2.1-213.ipa
+        run: |
+          set -euo pipefail
+          T0=$(date +%s); curl -sSL -o ref.ipa "$TEST_URL"; T1=$(date +%s)
+          REF=$(shasum -a 256 ref.ipa | cut -d' ' -f1); SIZE=$(stat -f%z ref.ipa)
+          echo "curl (one connection): $SIZE bytes in $((T1-T0)) s, sha256 $REF"
+          xcrun simctl terminate "$UDID" com.ipastrong.sign || true
+          DATA=$(xcrun simctl get_app_container "$UDID" com.ipastrong.sign data)
+          rm -f "$DATA/Documents/selftest-download.json"
+          xcrun simctl launch "$UDID" com.ipastrong.sign -startTab 3 -selfTestDownload "$TEST_URL"
+          for i in $(seq 1 90); do [ -f "$DATA/Documents/selftest-download.json" ] && break; sleep 4; done
+          xcrun simctl io "$UDID" screenshot shots/download-done.png || true
+          cat "$DATA/Documents/selftest-download.json"
+          python3 - "$DATA/Documents/selftest-download.json" "$REF" "$SIZE" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          assert r['sha256'] == sys.argv[2], 'SHA-256 mismatch'
+          assert r['bytes'] == int(sys.argv[3]) == r['expected'], 'size mismatch'
+          assert r['parts'] > 1, 'did not download in parallel'
+          print(f"OK: {r['bytes']} bytes, {r['parts']} parts, {r['seconds']:.1f} s, {r['mbps']:.0f} Mbit/s")
+          PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: screenshots
           path: shots

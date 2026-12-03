@@ -85,6 +85,9 @@ struct RootView: View {
                     .zIndex(10)
             }
         }
+        #if DEBUG
+        .task { SelfTest.startIfRequested() }
+        #endif
         .sheet(isPresented: Binding(get: { installer.fallbackPage != nil }, set: { if !$0 { installer.fallbackPage = nil } })) {
             if let u = installer.fallbackPage { SafariSheet(url: u).ignoresSafeArea() }
         }
