@@ -45,6 +45,11 @@ jobs:
             sleep 30
             xcrun simctl io "$UDID" screenshot shots/appstore-link-$N.png
           done
+          swiftc -O .github/scripts/ocr.swift -o ocr
+          for F in tab4 appstore-link-1 appstore-link-2; do echo "--- $F"; ./ocr shots/$F.png | tee shots/$F.txt; done
+          # موجود: صفحة Instagram ونسخه بالمتجر. مو موجود: زر الطلب
+          grep -qi "instagram" shots/appstore-link-1.txt
+          grep -qi "developer" shots/appstore-link-2.txt
       - name: Parallel download matches the original file
         env:
           TEST_URL: https://github.com/OatmealDome/dolphin/releases/download/3.2.1/DolphiniOS-NJB-3.2.1-213.ipa
