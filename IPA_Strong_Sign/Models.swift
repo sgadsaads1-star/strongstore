@@ -52,15 +52,17 @@ enum AppCategory: String, CaseIterable, Identifiable, Codable {
 // MARK: - تجميع إصدارات نفس التطبيق
 
 enum VersionGrouping {
-    static let maxOlder = 3
+    static let maxOlder = 40
 
-    /// مفتاح "نفس التطبيق": المعرّف + الاسم بدون رقم الإصدار.
-    /// "WhatsApp gold" و"WhatsApp++" يبقون منفصلين لأن الاسم مختلف، حتى لو المعرّف نفسه.
+    /// مفتاح "نفس التطبيق": الاسم بدون رقم الإصدار وبدون الوصف اللي بين أقواس بآخره.
+    /// "RyukGram (iOS 15)" و"RyukGram (Duplicate)" يدخلون تحت "RyukGram" حتى لو معرّف الحزمة مختلف.
+    /// "WhatsApp gold" و"WhatsApp++" يبقون منفصلين لأن الاسم نفسه مختلف.
     static func key(_ a: CatalogApp) -> String {
-        a.bundleID.lowercased() + "|" + baseName(a.name)
+        let b = baseName(a.name)
+        return b.isEmpty ? "id|" + a.bundleID.lowercased() : b
     }
 
-    /// رقم إصدار بآخر الاسم: " v5" أو "-4.3.1" أو "(2.1)". ما يشيل "(iOS 15)" ولا رقم وحيد مثل "Minecraft 2".
+    /// رقم إصدار بآخر الاسم: " v5" أو "-4.3.1" أو "(2.1)". ما يشيل رقم وحيد مثل "Minecraft 2".
     private static let tail = try! NSRegularExpression(
         pattern: "(?:[\\s\\-_—–:]+(?:v\\d+(?:\\.\\d+)*|\\d+(?:\\.\\d+)+)|\\s*\\((?:v\\d+(?:\\.\\d+)*|\\d+(?:\\.\\d+)+)\\))\\s*$",
         options: [.caseInsensitive])
@@ -73,6 +75,16 @@ enum VersionGrouping {
             guard let m = tail.firstMatch(in: s, range: r), m.range.length > 0, m.range.location > 0,
                   let rr = Range(m.range, in: s) else { break }
             s.removeSubrange(rr)
+        }
+        // يشيل وصف النسخة بين أقواس بآخر الاسم: "(iOS 15)"، "(Duplicate)"، "[No Plugins]"
+        while let r = s.range(of: "\\s*[\\(\\[][^\\(\\)\\[\\]]*[\\)\\]]\\s*$", options: .regularExpression),
+              r.lowerBound > s.startIndex {
+            s.removeSubrange(r)
+            s = s.trimmingCharacters(in: .whitespaces)
+            // ممكن يبقى رقم إصدار قبل القوس: "Tool v2 (iOS 15)"
+            let rn = NSRange(s.startIndex..., in: s)
+            if let m = tail.firstMatch(in: s, range: rn), m.range.length > 0, m.range.location > 0,
+               let rr = Range(m.range, in: s) { s.removeSubrange(rr) }
         }
         return s.trimmingCharacters(in: CharacterSet.whitespaces.union(.punctuationCharacters))
     }
@@ -96,7 +108,8 @@ enum VersionGrouping {
         return 0
     }
 
-    /// يرجّع أحدث نسخة من كل تطبيق، وكل وحدة بيها لحد 3 إصدارات أقدم.
+    /// يرجّع نسخة أساسية وحدة من كل تطبيق، وباقي نسخه (إصدارات أقدم أو نسخ معدّلة مثل iOS 15) داخل صفحته.
+    /// الأساسية: الأحدث إصداراً؛ إذا تساوت فالي اسمها بدون إضافات (مثلاً "RyukGram" مو "RyukGram (iOS 15)").
     static func group(_ all: [CatalogApp]) -> [CatalogApp] {
         var groups: [String: [CatalogApp]] = [:]
         var order: [String] = []
@@ -107,17 +120,25 @@ enum VersionGrouping {
         }
         var out: [CatalogApp] = []
         for k in order {
-            let sorted = groups[k]!.sorted { isNewer($0, than: $1) }
+            let sorted = groups[k]!.sorted { a, b in
+                let c = compare(a.version, b.version)
+                if c != 0 { return c > 0 }
+                if a.name.count != b.name.count { return a.name.count < b.name.count }
+                return (a.date ?? .distantPast) > (b.date ?? .distantPast)
+            }
             var head = sorted[0]
-            var seenVersions: Set<String> = [head.version]
+            func identity(_ a: CatalogApp) -> String {
+                a.downloadURL?.absoluteString ?? "\(a.name)|\(a.version)"
+            }
+            var seen: Set<String> = [identity(head)]
             var older: [CatalogApp] = []
             for a in sorted.dropFirst() where older.count < maxOlder {
-                if seenVersions.insert(a.version).inserted { older.append(a) }
+                if seen.insert(identity(a)).inserted { older.append(a) }
             }
             head.olderVersions = older
             out.append(head)
         }
-        // الترتيب الأصلي حسب موقع أحدث نسخة بالسورس
+        // الترتيب الأصلي حسب موقع النسخة الأساسية بالسورس
         return out.sorted { $0.index < $1.index }
     }
 }
@@ -126,7 +147,7 @@ enum VersionGrouping {
 
 struct CatalogApp: Identifiable, Hashable {
     let id: String
-    /// إصدارات أقدم من نفس التطبيق (حد أقصى 3) — تظهر بس داخل صفحة التطبيق
+    /// باقي نسخ نفس التطبيق (إصدارات أقدم أو نسخ معدّلة) — تظهر بس داخل صفحة التطبيق
     var olderVersions: [CatalogApp] = []
     let index: Int
     let name: String

@@ -460,16 +460,17 @@ struct AppDetailView: View {
                     .padding(.horizontal, 20)
                 }
 
-                // إصدارات أقدم (لحد 3) — تظهر هنا بس، مو بالقوائم والبحث
+                // باقي نسخ التطبيق (إصدارات أقدم ونسخ مثل iOS 15) — تظهر هنا بس، مو بالقوائم والبحث
                 if !app.olderVersions.isEmpty {
+                    let hasVariants = app.olderVersions.contains { $0.name != app.name }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("إصدارات أقدم").font(Theme.display(22)).padding(.bottom, 8)
+                        Text(hasVariants ? "نسخ وإصدارات أخرى" : "إصدارات أقدم").font(Theme.display(22)).padding(.bottom, 8)
                         ForEach(app.olderVersions) { old in
                             VStack(spacing: 0) {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text("الإصدار \(old.version)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
-                                        Text([Format.date(old.date), old.size > 0 ? Format.size(old.size) : nil]
+                                        Text(old.name != app.name ? old.name : "الإصدار \(old.version)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
+                                        Text([old.name != app.name ? "الإصدار \(old.version)" : nil, Format.date(old.date), old.size > 0 ? Format.size(old.size) : nil]
                                             .compactMap { $0 }.joined(separator: " · "))
                                             .font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
                                     }
