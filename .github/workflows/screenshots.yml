@@ -49,7 +49,14 @@ jobs:
           shot -startTab 1 -uiTestScroll shelf; sleep 18; xcrun simctl io "$UDID" screenshot shots/dark-games-shelf.png
           shot -startTab 2; sleep 16; xcrun simctl io "$UDID" screenshot shots/dark-apps.png
           shot -startTab 4; sleep 16; xcrun simctl io "$UDID" screenshot shots/dark-search.png
+          shot -startTab 0 -uiTestInbox YES; sleep 26; xcrun simctl io "$UDID" screenshot shots/dark-whatsnew.png
+          shot -startTab 0 -uiTestOpenBundle com.burbn.instagram; sleep 26; xcrun simctl io "$UDID" screenshot shots/dark-detail-from-notification.png
+          sleep 5; xcrun simctl io "$UDID" screenshot shots/dark-detail-later.png
           xcrun simctl ui "$UDID" appearance light
+          swiftc -O .github/scripts/ocr.swift -o ocr-ui
+          for F in dark-whatsnew dark-detail-from-notification; do echo "--- $F"; ./ocr-ui shots/$F.png | tee shots/$F.txt; done
+          grep -q "الجديد" shots/dark-whatsnew.txt
+          grep -qi "instagram\|رايكر\|ريكر" shots/dark-detail-from-notification.txt || grep -q "احصل" shots/dark-detail-from-notification.txt
       - name: App Store link search
         run: |
           set -x

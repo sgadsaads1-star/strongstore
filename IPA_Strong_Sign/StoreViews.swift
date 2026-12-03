@@ -159,7 +159,10 @@ struct PageHeader: View {
                 Text(title).font(Theme.display(34, .heavy)).foregroundStyle(Theme.ink)
             }
             Spacer()
-            AccountButton()
+            HStack(spacing: 10) {
+                InboxButton()
+                AccountButton()
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
@@ -333,9 +336,21 @@ struct AppDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                // البانر: صور التطبيق تتحرك ورا الرأس (مثل صفحة التطبيق بـ App Store)
+                ZStack(alignment: .bottom) {
+                    MotionMedia(app: app)
+                    LinearGradient(colors: [.black.opacity(0.35), .clear, .clear, Theme.paper],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .frame(height: 330)
+                .clipped()
+                .padding(.bottom, -36)
+
                 // الرأس
                 HStack(alignment: .top, spacing: 16) {
-                    AppIcon(url: app.iconURL, size: 118).shadow(color: .black.opacity(0.15), radius: 14, y: 8)
+                    AppIcon(url: app.iconURL, size: 118)
+                        .overlay(RoundedRectangle(cornerRadius: 118 * 0.225, style: .continuous).stroke(Theme.line, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(app.name).font(Theme.display(22)).foregroundStyle(Theme.ink).lineLimit(3)
                         OwnerBadge(size: 20)
@@ -460,11 +475,9 @@ struct AppDetailView: View {
             }
             .padding(.vertical, 16)
         }
+        .ignoresSafeArea(edges: .top)
         .background(Theme.paper.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) { AppIcon(url: app.iconURL, size: 30) }
-        }
         .task(id: app.id) { if app.screenshots.isEmpty || store == nil { store = await StoreLookup.shared.info(bundleID: app.bundleID) } }
     }
 

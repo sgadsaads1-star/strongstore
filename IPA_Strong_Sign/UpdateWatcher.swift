@@ -67,25 +67,37 @@ enum UpdateWatcher {
             if old != v, old.compare(v, options: .numeric) == .orderedAscending { updated.append((k, v)) }
         }
 
+        // قسم الإشعارات داخل التطبيق: كل جديد وتحديث (حتى لو إشعارات النظام مطفية)
+        let now = Date()
+        Inbox.record(
+            added.prefix(60).map { InboxItem(id: "new|\($0)|\(current[$0] ?? "")", kind: .new, bundleID: $0,
+                                             name: names[$0] ?? $0, version: current[$0] ?? "", date: now) } +
+            updated.prefix(60).map { InboxItem(id: "upd|\($0.0)|\($0.1)", kind: .update, bundleID: $0.0,
+                                               name: names[$0.0] ?? $0.0, version: $0.1, date: now) }
+        )
+
         if notifyNew, !added.isEmpty {
             let list = added.prefix(3).compactMap { names[$0] }
             if added.count == 1, let n = list.first {
-                post(id: "new-\(added[0])", title: "تطبيق جديد في StrongStore", body: "أُضيف \(n). افتح المتجر لتحميله.")
+                post(id: "new-\(added[0])", title: "تطبيق جديد في StrongStore", body: "أُضيف \(n). اضغط لفتحه.",
+                     info: ["bundleID": added[0], "name": n])
             } else {
                 post(id: "new-batch-\(added.count)", title: "أُضيف \(added.count) تطبيقًا جديدًا",
-                     body: list.joined(separator: "، ") + (added.count > 3 ? " وغيرها." : "."))
+                     body: list.joined(separator: "، ") + (added.count > 3 ? " وغيرها." : "."), info: ["openInbox": true])
             }
         }
         if notifyUpdates, !updated.isEmpty {
             let mineUpdated = updated.filter { mine.contains($0.0) }
             for (k, v) in mineUpdated.prefix(3) {
-                post(id: "upd-\(k)-\(v)", title: "تحديث جديد: \(names[k] ?? k)", body: "الإصدار \(v) متاح الآن في StrongStore.")
+                post(id: "upd-\(k)-\(v)", title: "تحديث جديد: \(names[k] ?? k)", body: "الإصدار \(v) متاح الآن في StrongStore.",
+                     info: ["bundleID": k, "name": names[k] ?? k])
             }
             let others = updated.count - min(3, mineUpdated.count)
             if others > 0 {
                 let sample = updated.filter { !mine.contains($0.0) }.prefix(3).compactMap { names[$0.0] }
                 post(id: "upd-batch-\(updated.count)", title: "تحديثات جديدة لـ \(others) تطبيقًا",
-                     body: sample.isEmpty ? "افتح المتجر لعرض التحديثات." : sample.joined(separator: "، ") + (others > 3 ? " وغيرها." : "."))
+                     body: sample.isEmpty ? "افتح المتجر لعرض التحديثات." : sample.joined(separator: "، ") + (others > 3 ? " وغيرها." : "."),
+                     info: ["openInbox": true])
             }
         }
         return (added.count, updated.count, false)
@@ -104,9 +116,10 @@ enum UpdateWatcher {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
-    private static func post(id: String, title: String, body: String) {
+    private static func post(id: String, title: String, body: String, info: [String: Any] = [:]) {
         let c = UNMutableNotificationContent()
         c.title = title; c.body = body; c.sound = .default
+        c.userInfo = info
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
     }
 

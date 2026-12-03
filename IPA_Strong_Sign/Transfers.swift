@@ -415,6 +415,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if let key = info["installKey"] as? String, let path = info["file"] as? String {
             Task { @MainActor in await InstallCenter.shared.install(key: key, signedIPA: URL(fileURLWithPath: path)) }
         }
+        // إشعار تطبيق جديد أو تحديث: يفتح صفحته (أو قسم الإشعارات)
+        NotificationRouter.handle(info)
         completionHandler()
     }
 }

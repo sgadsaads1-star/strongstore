@@ -69,6 +69,18 @@ struct RootView: View {
     @ObservedObject private var installer = InstallCenter.shared
     @State private var tab = UserDefaults.standard.integer(forKey: "startTab") // يُستخدم لالتقاط صور الشاشات
     @State private var showIntro = true
+    @ObservedObject private var router = NotificationRouter.shared
+    @ObservedObject private var inbox = Inbox.shared
+    @State private var sheet: RootSheet?
+    @State private var whatsNewShown = false
+
+    /// الصفحات اللي تطلع فوق المتجر: تطبيق من إشعار، قسم الإشعارات، أو "الجديد" أول ما تفتح
+    enum RootSheet: Identifiable {
+        case app(CatalogApp), inbox, whatsNew
+        var id: String {
+            switch self { case .app(let a): return "app-" + a.id; case .inbox: return "inbox"; case .whatsNew: return "new" }
+        }
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -80,13 +92,35 @@ struct RootView: View {
         }
         .overlay {
             if showIntro {
-                IntroSplash { withAnimation(.easeOut(duration: 0.2)) { showIntro = false } }
+                IntroSplash { withAnimation(.easeOut(duration: 0.2)) { showIntro = false }; routeIfNeeded() }
                     .transition(.opacity)
                     .zIndex(10)
             }
         }
         #if DEBUG
         .task { SelfTest.startIfRequested() }
+        #endif
+        .sheet(item: $sheet) { s in
+            Group {
+                switch s {
+                case .app(let a):
+                    NavigationStack {
+                        AppDetailView(app: a)
+                            .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
+                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { sheet = nil } } }
+                    }
+                case .inbox: InboxSheet(title: "الإشعارات")
+                case .whatsNew: InboxSheet(title: "الجديد بالمتجر", onlyUnread: true)
+                }
+            }
+            .environmentObject(model)
+            .environmentObject(TransferCenter.shared)
+        }
+        .onChange(of: router.pending) { _ in routeIfNeeded() }
+        .onChange(of: model.catalog.count) { _ in routeIfNeeded() }
+        .onChange(of: inbox.unread) { _ in routeIfNeeded() }
+        #if DEBUG
+        .task(id: model.catalog.count) { UITestHooks.run(model) }
         #endif
         .sheet(isPresented: Binding(get: { installer.fallbackPage != nil }, set: { if !$0 { installer.fallbackPage = nil } })) {
             if let u = installer.fallbackPage { SafariSheet(url: u).ignoresSafeArea() }
@@ -106,6 +140,49 @@ struct RootView: View {
         }
     }
 }
+
+extension RootView {
+    /// يفتح اللي طلبه الإشعار، وإلا يعرض الجديد (مرة وحدة بكل فتحة) إذا وصل شي ما انقرأ
+    func routeIfNeeded() {
+        guard !showIntro, !model.catalog.isEmpty else { return }
+        if let r = router.pending {
+            router.pending = nil
+            switch r {
+            case .app(let b, let n):
+                if let a = model.findApp(bundleID: b, name: n) { sheet = .app(a) } else { sheet = .inbox }
+            case .inbox: sheet = .inbox
+            }
+            whatsNewShown = true
+            return
+        }
+        if sheet == nil, !whatsNewShown, inbox.unread > 0 {
+            whatsNewShown = true
+            sheet = .whatsNew
+        }
+    }
+}
+
+#if DEBUG
+/// فحص المحاكي: `-uiTestInbox YES` يضيف إشعارات تجريبية من المتجر، و`-uiTestOpenBundle <معرّف>` يفتح تطبيق كأنه من إشعار
+enum UITestHooks {
+    @MainActor private static var opened = false
+    @MainActor static func run(_ model: AppModel) {
+        guard !model.catalog.isEmpty else { return }
+        let d = UserDefaults.standard
+        if d.bool(forKey: "uiTestInbox"), Inbox.shared.items.isEmpty {
+            let picks = Array(model.catalog.filter { $0.iconURL != nil }.prefix(4))
+            Inbox.record(picks.enumerated().map { i, a in
+                InboxItem(id: "test|\(a.id)", kind: i < 3 ? .new : .update, bundleID: a.bundleID, name: a.name,
+                          version: a.version, date: Date().addingTimeInterval(Double(-i * 3600)))
+            })
+        }
+        if let b = d.string(forKey: "uiTestOpenBundle"), !b.isEmpty, !opened {
+            opened = true
+            NotificationRouter.shared.pending = .app(bundleID: b, name: "")
+        }
+    }
+}
+#endif
 
 /// شريط المهمة العائم — يراقب TransferCenter بس، فتحديث التقدّم ما يعيد رسم المتجر
 struct FloatingJob: View {
