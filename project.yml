@@ -17,6 +17,15 @@ settings:
     TARGETED_DEVICE_FAMILY: '1'
     MARKETING_VERSION: '1.0.0'
     CURRENT_PROJECT_VERSION: '1'
+schemes:
+  UITests:
+    build:
+      targets:
+        IPA_Strong_Sign: all
+        StrongStoreUITests: [test]
+    test:
+      config: Debug
+      targets: [StrongStoreUITests]
 targets:
   IPA_Strong_Sign:
     type: application
@@ -70,6 +79,19 @@ targets:
         INFOPLIST_KEY_UIFileSharingEnabled: 'NO'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+  # فحص لمس حقيقي على المحاكي (ما يدخل بالـIPA)
+  StrongStoreUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: IPA_Strong_Sign
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipastrong.sign.uitests
+        GENERATE_INFOPLIST_FILE: 'YES'
+        TEST_TARGET_NAME: IPA_Strong_Sign
 
   # شريط التنزيل (Live Activity) — الجزيرة الديناميكية وشاشة القفل
   StrongStoreLiveActivity:

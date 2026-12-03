@@ -40,6 +40,9 @@ struct MotionMedia: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+            // الصورة تكبر بالحركة وتطلع برة حدودها: القص يخفيها بس اللمس يبقى، فنطفي اللمس عليها
+            // (جان يغطي جرس الإشعارات ويفتح التطبيق بداله)
+            .allowsHitTesting(false)
         }
         // تشتغل بس والبطاقة ظاهرة: من تطلع من الشاشة المهمة تنلغي
         .task(id: app.id) {
@@ -247,6 +250,7 @@ struct MiniFeatureCard: View {
             }
             .frame(height: 250)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .shadow(color: .black.opacity(0.12), radius: 18, y: 10)
         }
         .buttonStyle(.plain)

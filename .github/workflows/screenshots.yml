@@ -36,6 +36,10 @@ jobs:
             sleep $([ $T = 0 ] && echo 30 || echo 14)
             xcrun simctl io "$UDID" screenshot shots/tab$T.png
           done
+      - name: Real taps (bell over the moving card)
+        run: |
+          xcodebuild test -project IPA_Strong_Sign.xcodeproj -scheme UITests -destination "id=$UDID" \
+            -derivedDataPath build-ui CODE_SIGN_IDENTITY=- 2>&1 | grep -E "Test Case|error:|failed|passed|TEST (SUCCEEDED|FAILED)|\*\* "; exit ${PIPESTATUS[0]}
       - name: Dark mode, motion and scrolled screens
         run: |
           set -x

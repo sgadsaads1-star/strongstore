@@ -104,9 +104,11 @@ struct StoryCard: View {
             }
             .frame(height: 480)
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 22, y: 12)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("storyCard")
         .padding(.horizontal, 20)
     }
 }
@@ -344,6 +346,7 @@ struct AppDetailView: View {
                 }
                 .frame(height: 330)
                 .clipped()
+                .allowsHitTesting(false)
                 .padding(.bottom, -36)
 
                 // الرأس

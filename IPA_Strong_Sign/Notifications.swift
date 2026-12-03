@@ -111,6 +111,7 @@ struct InboxButton: View {
                 }
         }
         .accessibilityLabel(inbox.unread > 0 ? "الإشعارات، \(inbox.unread) جديد" : "الإشعارات")
+        .accessibilityIdentifier("inboxBell")
         .sheet(isPresented: $show) { InboxSheet(title: "الإشعارات") }
     }
 }
