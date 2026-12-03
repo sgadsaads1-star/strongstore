@@ -6,6 +6,9 @@ on:
     branches:
       - 'claude/**'
 
+permissions:
+  contents: write
+
 jobs:
   shots:
     runs-on: macos-latest
@@ -33,6 +36,20 @@ jobs:
             sleep $([ $T = 0 ] && echo 30 || echo 14)
             xcrun simctl io "$UDID" screenshot shots/tab$T.png
           done
+      - name: Dark mode, motion and scrolled screens
+        run: |
+          set -x
+          shot() { xcrun simctl terminate "$UDID" com.ipastrong.sign || true; xcrun simctl launch "$UDID" com.ipastrong.sign -uiTest YES "$@"; }
+          xcrun simctl ui "$UDID" appearance dark
+          shot -startTab 0; sleep 22; xcrun simctl io "$UDID" screenshot shots/dark-today.png
+          sleep 6; xcrun simctl io "$UDID" screenshot shots/dark-today-later.png
+          shot -startTab 0 -uiTestScroll story2; sleep 22; xcrun simctl io "$UDID" screenshot shots/dark-today-story2.png
+          shot -startTab 0 -uiTestScroll mini; sleep 22; xcrun simctl io "$UDID" screenshot shots/dark-today-mini.png
+          shot -startTab 1; sleep 16; xcrun simctl io "$UDID" screenshot shots/dark-games.png
+          shot -startTab 1 -uiTestScroll shelf; sleep 18; xcrun simctl io "$UDID" screenshot shots/dark-games-shelf.png
+          shot -startTab 2; sleep 16; xcrun simctl io "$UDID" screenshot shots/dark-apps.png
+          shot -startTab 4; sleep 16; xcrun simctl io "$UDID" screenshot shots/dark-search.png
+          xcrun simctl ui "$UDID" appearance light
       - name: App Store link search
         run: |
           set -x
@@ -77,6 +94,15 @@ jobs:
           assert r['parts'] > 1, 'did not download in parallel'
           print(f"OK: {r['bytes']} bytes, {r['parts']} parts, {r['seconds']:.1f} s, {r['mbps']:.0f} Mbit/s")
           PY
+      # الصور تنرفع لإصدار مسودة (ما يشوفه غير اللي عنده صلاحية على المستودع)، وينعاد كل مرة
+      - name: Publish screenshots to the ui-shots draft
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ui-shots --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create ui-shots shots/* --repo "${{ github.repository }}" --draft --title "UI screenshots" \
+            --notes "صور المحاكي لآخر تشغيل (${{ github.sha }})."
       - uses: actions/upload-artifact@v4
         if: always()
         with:

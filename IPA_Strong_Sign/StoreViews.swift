@@ -35,18 +35,33 @@ struct TodayView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     PageHeader(title: "اليوم", kicker: dateLine)
 
                     CatalogGate {
                         let sh = model.shelves
-                        VStack(spacing: 26) {
+                        LazyVStack(spacing: 30) {
                             if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
                             ListCard(title: "أحدث التحديثات", subtitle: "أُضيفت مؤخرًا", apps: sh.recentAll, all: sh.recentApps + sh.recentGames)
-                            if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games) }
-                            ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst().prefix(4)))
+                            if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games).id("story2") }
+                            if sh.todayGames.count > 1 {
+                                VStack(spacing: 12) {
+                                    SectionTitle(title: "ألعاب نستمتع بها", subtitle: "مختارات تستاهل التجربة")
+                                    MiniFeatureCard(app: sh.todayGames[1])
+                                }
+                                .id("mini")
+                            }
+                            ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst(2).prefix(4)))
                             if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
+                            if sh.todayApps.count > 2 {
+                                VStack(spacing: 12) {
+                                    SectionTitle(title: "تطبيقات نحبها", subtitle: "نسخ بلس من فريق StrongStore")
+                                    MiniFeatureCard(app: sh.todayApps[2])
+                                }
+                            }
+                            if sh.todayGames.count > 6 { StoryCard(app: sh.todayGames[6], kicker: "لا تفوّتها", headline: "مغامرة جديدة تنتظرك.", tint: Theme.purple) }
                         }
                     }
                 }
@@ -54,13 +69,15 @@ struct TodayView: View {
             }
             .background(Theme.paper.ignoresSafeArea())
             .refreshable { await model.refresh() }
+            .modifier(UITestScroll(proxy: proxy))
+            }
             .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
             .toolbar(.hidden, for: .navigationBar)
         }
     }
 }
 
-/// بطاقة كبيرة مثل بطاقات "اليوم" بآب ستور
+/// بطاقة كبيرة مثل بطاقات "اليوم": صور التطبيق تتحرك بالخلفية، والنص فوقها، وشريط التطبيق بالأسفل
 struct StoryCard: View {
     let app: CatalogApp
     let kicker: String
@@ -70,31 +87,22 @@ struct StoryCard: View {
     var body: some View {
         NavigationLink(value: app) {
             ZStack(alignment: .bottom) {
-                BlurredIcon(url: app.iconURL)
-                LinearGradient(colors: [tint.opacity(0.15), tint.opacity(0.55), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
-                AppIcon(url: app.iconURL, size: 150)
-                    .rotationEffect(.degrees(-8))
-                    .shadow(color: .black.opacity(0.35), radius: 30, y: 20)
-                    .frame(maxHeight: .infinity, alignment: .center)
-                    .offset(y: -40)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(kicker.uppercased()).font(.system(size: 13, weight: .bold)).foregroundStyle(.white.opacity(0.8))
-                    Text(headline).font(Theme.display(26, .heavy)).foregroundStyle(.white).multilineTextAlignment(.leading)
-                    HStack(spacing: 10) {
-                        AppIcon(url: app.iconURL, size: 40)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(app.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                            Text(app.category.title).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75))
-                        }
-                        Spacer()
-                        GetButton(app: app)
+                MotionMedia(app: app)
+                LinearGradient(colors: [.clear, tint.opacity(0.18), .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(kicker).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.82))
+                        Text(headline).font(Theme.display(28, .heavy)).foregroundStyle(.white)
+                            .multilineTextAlignment(.leading).lineLimit(3)
+                        Text(app.subtitle).font(.system(size: 13.5)).foregroundStyle(.white.opacity(0.85)).lineLimit(2)
                     }
-                    .padding(.top, 6)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 16)
+                    MediaAppBar(app: app)
                 }
-                .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 400)
+            .frame(height: 480)
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 22, y: 12)
         }
@@ -204,6 +212,7 @@ struct BrowseView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     PageHeader(title: games ? "الألعاب" : "التطبيقات", kicker: games ? "ألعاب بمميزات إضافية" : "نسخ بلس لتطبيقاتك")
@@ -212,10 +221,14 @@ struct BrowseView: View {
                         let pool = games ? model.apps(in: .games) : sh.nonGames
                         let feat = games ? sh.featuredGames : sh.featuredApps
                         let recent = games ? sh.recentGames : sh.recentApps
-                        VStack(spacing: 24) {
-                            FeaturedCarousel(apps: Array(feat.prefix(5)), tint: games ? Theme.games : Theme.accent)
-                            ListCard(title: "الأحدث", subtitle: "أُضيفت مؤخرًا", apps: recent, all: recent)
-                            ListCard(title: games ? "ألعاب مميزة" : "الأكثر طلبًا", subtitle: "اختيار المتجر", apps: feat, all: feat, ranked: true)
+                        LazyVStack(spacing: 30) {
+                            GenreChips(games: games)
+                            FeaturedCarousel(apps: Array(feat.prefix(6)), tint: games ? Theme.games : Theme.accent)
+                            ShelfGrid(title: "الأحدث", subtitle: "أُضيفت مؤخرًا", apps: recent).id("shelf")
+                            if feat.count > 6 { StoryCard(app: feat[6], kicker: games ? "لعبة مميزة" : "تطبيق مميز",
+                                                          headline: games ? "العب بمميزات أكثر." : "نسختك بمميزات أكثر.",
+                                                          tint: games ? Theme.games : Theme.accent) }
+                            ShelfGrid(title: games ? "ألعاب مميزة" : "الأكثر طلبًا", subtitle: "اختيار المتجر", apps: feat)
                             if games {
                                 ListCard(title: "كل الألعاب", subtitle: "\(pool.count) لعبة", apps: Array(pool.prefix(5)), all: pool)
                             } else {
@@ -228,66 +241,12 @@ struct BrowseView: View {
             }
             .background(Theme.paper.ignoresSafeArea())
             .refreshable { await model.refresh() }
+            .modifier(UITestScroll(proxy: proxy))
+            }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: CatalogApp.self) { AppDetailView(app: $0) }
             .navigationDestination(for: AppCategory.self) { CategoryView(category: $0) }
         }
-    }
-}
-
-/// شريط مميز بعرض الشاشة (صفحة صفحة) مع نقاط
-struct FeaturedCarousel: View {
-    let apps: [CatalogApp]
-    var tint: Color
-    @State private var page = 0
-
-    var body: some View {
-        if !apps.isEmpty {
-            VStack(spacing: 10) {
-                TabView(selection: $page) {
-                    ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
-                        NavigationLink(value: a) { slide(a) }
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 20)
-                            .tag(i)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .frame(height: 250)
-                HStack(spacing: 6) {
-                    ForEach(apps.indices, id: \.self) { i in
-                        Capsule().fill(i == page ? Theme.ink : Theme.ink3.opacity(0.35))
-                            .frame(width: i == page ? 18 : 6, height: 6)
-                            .animation(.spring(response: 0.3), value: page)
-                    }
-                }
-            }
-        }
-    }
-
-    private func slide(_ a: CatalogApp) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            BlurredIcon(url: a.iconURL)
-            LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
-            AppIcon(url: a.iconURL, size: 96)
-                .rotationEffect(.degrees(-6))
-                .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                .offset(y: -34)
-            HStack(alignment: .bottom, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(a.category.title).font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.75))
-                    Text(a.name).font(Theme.display(20, .heavy)).foregroundStyle(.white).lineLimit(1)
-                    Text(a.subtitle).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                GetButton(app: a)
-            }
-            .padding(16)
-        }
-        .frame(height: 250)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(tint.opacity(0.15), lineWidth: 1))
     }
 }
 
@@ -553,28 +512,44 @@ struct SearchView: View {
                     AppStoreLinkView(ref: ref).id(ref)
                 } else if query.trimmingCharacters(in: .whitespaces).isEmpty && filter == .all {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 26) {
                             AppStorePasteCard(query: $query).padding(.horizontal, 20)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text("اقتراحات").font(Theme.display(22)).padding(.bottom, 6)
-                                ForEach(suggestions, id: \.self) { s in
-                                    Button { query = s } label: {
-                                        HStack {
-                                            Image(systemName: "magnifyingglass").foregroundStyle(Theme.ink3)
-                                            Text(s).foregroundStyle(Theme.accent).font(.system(size: 18))
-                                            Spacer()
+                            CatalogGate {
+                                let picks = Array(model.shelves.suggestions.prefix(3))
+                                if !picks.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        SectionTitle(title: "مقترحات", all: model.shelves.suggestions)
+                                        VStack(spacing: 0) {
+                                            ForEach(Array(picks.enumerated()), id: \.element.id) { i, a in
+                                                AppRow(app: a)
+                                                if i < picks.count - 1 { Divider().padding(.leading, 68) }
+                                            }
                                         }
-                                        .padding(.vertical, 11)
+                                        .padding(.horizontal, 20)
                                     }
-                                    Divider()
                                 }
                             }
-                            .padding(.horizontal, 20)
-                            CatalogGate {
-                                ListCard(title: "جرّب هذه", subtitle: "مختارات", apps: model.shelves.suggestions)
+                            VStack(alignment: .leading, spacing: 12) {
+                                SectionTitle(title: "تصفّح")
+                                BrowseGrid(filter: $filter)
+                            }
+                            VStack(alignment: .leading, spacing: 10) {
+                                SectionTitle(title: "عمليات بحث شائعة")
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 10) {
+                                        ForEach(suggestions, id: \.self) { s in
+                                            Button { query = s } label: {
+                                                ChipLabel(title: s, symbol: "magnifyingglass", color: Theme.ink3)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.horizontal, 20)
+                                }
                             }
                         }
                         .padding(.vertical, 10)
+                        .padding(.bottom, 20)
                     }
                 } else {
                     if results.isEmpty && searching {

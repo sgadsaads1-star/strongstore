@@ -50,6 +50,8 @@ struct GetButton: View {
     @EnvironmentObject var transfers: TransferCenter
     let app: CatalogApp
     var big = false
+    /// فوق صورة (البطاقات الكبيرة): كبسولة زجاجية فاتحة ونص أبيض
+    var onMedia = false
     @State private var menu = false
     @State private var advanced = false
     @State private var addCert = false
@@ -72,10 +74,10 @@ struct GetButton: View {
                 } label: {
                     Text(job?.signedFile != nil ? "تثبيت" : "احصل")
                         .font(.system(size: big ? 16 : 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(big ? .white : Theme.accent)
+                        .foregroundStyle(big || onMedia ? .white : Theme.accent)
                         .frame(minWidth: big ? 120 : 76, minHeight: big ? 36 : 30)
                         .padding(.horizontal, 4)
-                        .background(big ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.paper2), in: Capsule())
+                        .background(big ? AnyShapeStyle(Theme.accent) : onMedia ? AnyShapeStyle(Color.white.opacity(0.24)) : AnyShapeStyle(Theme.paper2), in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
