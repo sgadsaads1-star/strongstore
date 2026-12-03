@@ -1,8 +1,9 @@
 import Foundation
 import UIKit
 
-/// تنزيل سريع: الملف ينقسم لقطع وتنزل بنفس الوقت (لحد 12 اتصال)، مثل برامج التنزيل.
-/// الاتصال اللي يخلص قطعته يقسم أكبر قطعة باقية ويساعد بيها، فآخر التنزيل ما يبقى معلّق على اتصال واحد بطيء.
+/// تنزيل سريع: الملف ينقسم لقطع وتنزل بنفس الوقت (لحد 8 اتصالات)، مثل برامج التنزيل.
+/// الاتصال اللي يخلص قطعته يساعد بأكبر قطعة باقية، بس إذا باقيها كبير (كل قسمة تكلّف اتصال جديد يبدي من الصفر).
+/// إذا السيرفر رفض بعض الاتصالات (حد للاتصالات)، التنزيل يكمل بعدد الاتصالات اللي قبلها بدل ما يعيد ويتأخر.
 /// السيرفرات مثل GitHub تحدّد سرعة كل اتصال، فعدة اتصالات = سرعة أعلى بكثير.
 /// - والتطبيق مفتوح: القطع تنزل بجلسة عادية وتنكتب مباشرة بمكانها بالملف.
 /// - من تطلع من التطبيق: الأجزاء الباقية تنتقل لجلسة الخلفية (كل جزء طلب Range) وتكمل.
@@ -11,9 +12,20 @@ import UIKit
 final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     static let shared = ParallelDownloads()
 
-    static let maxConnections = 12
+    static let maxConnections: Int = {
+        #if DEBUG
+        let v = UserDefaults.standard.integer(forKey: "dlConnections"); if v > 0 { return v }   // مقارنة بالمحاكي
+        #endif
+        return 8
+    }()
     static let minPartSize: Int64 = 4 << 20       // 4 م.ب لكل قطعة على الأقل
-    static let minStealSize: Int64 = 1 << 20      // نقسم قطعة شغالة بس إذا كل نص يبقى 1 م.ب أو أكثر
+    /// نقسم قطعة شغالة بس إذا كل نص يبقى 8 م.ب أو أكثر (0 = بدون تقسيم)
+    static let minStealSize: Int64 = {
+        #if DEBUG
+        if UserDefaults.standard.object(forKey: "dlStealMB") != nil { return Int64(UserDefaults.standard.integer(forKey: "dlStealMB")) << 20 }
+        #endif
+        return 8 << 20
+    }()
     static let minParallelSize: Int64 = 8 << 20   // أصغر من 8 م.ب: اتصال واحد يكفي
 
     struct Part: Codable { var start: Int64; var end: Int64; var pos: Int64; var isDone: Bool { pos > end } }
@@ -23,6 +35,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         var parts: [Part]
         var inBackground = false
         var started: Date?
+        /// أكثر عدد اتصالات يقبله السيرفر لهذا التنزيل (ينعرف لما يرفض اتصال)
+        var cap: Int?
         var downloaded: Int64 { parts.reduce(0) { $0 + ($1.pos - $1.start) } }
     }
 
@@ -152,6 +166,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         guard let st = states[key], !st.inBackground, i < st.parts.count, !st.parts[i].isDone,
               // نفس القطعة ما تنطلب مرتين بنفس الوقت
               !running.values.contains(where: { $0.key == key && $0.part == i }),
+              // ولا أكثر من الاتصالات اللي يقبلها السيرفر: القطعة تنتظر لحد ما يفرغ اتصال
+              running.values.filter({ $0.key == key }).count < (st.cap ?? Self.maxConnections),
               let fh = FileHandle(forWritingAtPath: st.target) else { return }
         let p = st.parts[i]
         var r = URLRequest(url: st.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
@@ -199,7 +215,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         if st.inBackground { persist(); return }                  // انتقل لجلسة الخلفية — مو خطأ
         if st.parts[r.part].isDone {
             persist()
-            if st.parts.allSatisfy(\.isDone) { finish(r.key) } else { steal(r.key, session: r.session) }
+            if st.parts.allSatisfy(\.isDone) { finish(r.key) }
+            else if !launchWaiting(r.key, session: r.session) { steal(r.key, session: r.session) }
             return
         }
         // الجزء ما كمل: نكمل من نفس النقطة (البيانات المنكتبة ما تضيع)
@@ -211,6 +228,15 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             // السيرفر رفض Range من البداية → نرجع للتنزيل العادي
             fallbackToSingle(r.key); return
         }
+        // السيرفر رفض هذا الاتصال وغيره شغال (حد للاتصالات): نكمل بالشغالين، والقطعة تنتظر دورها
+        let working = running.values.filter { $0.key == r.key && $0.ok }.count
+        if !r.ok && working >= 1 {
+            let cap = max(1, min(working, st.cap ?? Self.maxConnections))
+            if cap != st.cap { states[r.key]?.cap = cap; persist() }
+            #if DEBUG
+            SelfTest.log("server limit: continue with \(cap) connections")
+            #endif
+        }
         if n <= Self.maxStalledRetries {
             q.asyncAfter(deadline: .now() + Double(min(n, 10))) { [weak self] in self?.launch(r.key, part: r.part) }
         } else {
@@ -218,9 +244,19 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         }
     }
 
-    /// اتصال فرغ: ياخذ النص الثاني من أكبر قطعة باقية وينزله بنفس الوقت
+    /// اتصال فرغ: ياخذ قطعة منتظرة (ما بدت أو رفضها السيرفر قبل). يرجّع true إذا لگى وحدة
+    private func launchWaiting(_ key: String, session: Int) -> Bool {
+        guard let st = states[key], !st.inBackground,
+              let i = st.parts.indices.first(where: { i in
+                  !st.parts[i].isDone && !running.values.contains(where: { $0.key == key && $0.part == i })
+              }) else { return false }
+        launch(key, part: i, session: session)
+        return true
+    }
+
+    /// اتصال فرغ وماكو قطع منتظرة: ياخذ النص الثاني من أكبر قطعة باقية وينزله بنفس الوقت
     private func steal(_ key: String, session: Int) {
-        guard var st = states[key], !st.inBackground else { return }
+        guard Self.minStealSize > 0, var st = states[key], !st.inBackground else { return }
         var best = -1, bestLeft: Int64 = 0
         for (i, p) in st.parts.enumerated() where !p.isDone && p.end - p.pos + 1 > bestLeft {
             best = i; bestLeft = p.end - p.pos + 1

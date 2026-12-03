@@ -27,7 +27,9 @@ struct MotionMedia: View {
                 } else {
                     ForEach(Array(shots.enumerated()), id: \.element) { i, u in
                         if i == index {
-                            CachedImage(url: u, points: max(geo.size.width, geo.size.height)) { Color.clear }
+                            // الصورة طولية وتملي بطاقة عريضة وتكبر شوية بالحركة: نحتاج دقة أعلى من حجم البطاقة
+                            CachedImage(url: ScreenshotURL.large(u, points: max(geo.size.width, geo.size.height) * 2.4),
+                                        points: max(geo.size.width, geo.size.height) * 2.4) { Color.clear }
                                 .frame(width: geo.size.width, height: geo.size.height)
                                 .scaleEffect(zoom ? 1.14 : 1.02, anchor: i % 2 == 0 ? .top : .center)
                                 .clipped()
@@ -56,6 +58,17 @@ struct MotionMedia: View {
                 withAnimation(.easeInOut(duration: 1.1)) { index = (index + 1) % shots.count }
             }
         }
+    }
+}
+
+/// صور App Store ترجع صغيرة (مثل 392x696bb.jpg). سيرفر أبل يعطي أي عرض نطلبه: نطلب حجم الشاشة.
+enum ScreenshotURL {
+    static func large(_ u: URL, points: CGFloat) -> URL {
+        guard let host = u.host, host.hasSuffix("mzstatic.com") else { return u }
+        let last = u.lastPathComponent
+        guard last.range(of: "^\\d+x\\d+[a-z]*\\.(jpg|jpeg|png|webp)$", options: [.regularExpression, .caseInsensitive]) != nil else { return u }
+        let px = min(2400, Int((points * UIScreen.main.scale).rounded(.up)))
+        return u.deletingLastPathComponent().appendingPathComponent("\(px)x0w.jpg")
     }
 }
 

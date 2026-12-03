@@ -32,7 +32,8 @@ enum SelfTest {
             try? h.close()
         }
         let sha = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        let out: [String: Any] = ["mode": "parallel", "bytes": bytes, "expected": state.total, "sha256": sha,
+        let out: [String: Any] = ["mode": "parallel", "connections": ParallelDownloads.maxConnections,
+                                  "stealMB": ParallelDownloads.minStealSize >> 20, "bytes": bytes, "expected": state.total, "sha256": sha,
                                   "seconds": seconds, "parts": state.parts.count,
                                   "mbps": seconds > 0 ? Double(bytes) * 8 / seconds / 1_000_000 : 0]
         log("finished bytes=\(bytes) parts=\(state.parts.count) seconds=\(seconds)")
