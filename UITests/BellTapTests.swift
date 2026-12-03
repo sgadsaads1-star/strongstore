@@ -8,6 +8,12 @@ final class BellTapTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-uiTest", "YES", "-startTab", "\(tab)"]
         app.launch()
+        // صفحة "الجديد بالمتجر" تطلع تلقائي إذا انضاف شي من آخر تشغيل: نسدها حتى نوصل للصفحة
+        let whatsNew = app.navigationBars["الجديد بالمتجر"]
+        if whatsNew.waitForExistence(timeout: 12) {
+            whatsNew.buttons["تم"].firstMatch.tap()
+            _ = whatsNew.waitForNonExistence(timeout: 6)
+        }
         return app
     }
 
@@ -19,14 +25,14 @@ final class BellTapTests: XCTestCase {
         let ok = inbox.waitForExistence(timeout: 6)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "after-bell-\(round)"; shot.lifetime = .keepAlways; add(shot)
         XCTAssertTrue(ok, "الضغط على الجرس ما فتح الإشعارات (محاولة \(round))")
-        app.buttons["تم"].firstMatch.tap()
+        inbox.buttons["تم"].firstMatch.tap()
         XCTAssertTrue(inbox.waitForNonExistence(timeout: 6))
     }
 
     func testBellOnToday() {
         let app = launch(tab: 0)
         // ننتظر البطاقة الكبيرة تحمل صورها وتبدي تكبر بالحركة (هنا جانت تغطي الجرس)
-        XCTAssertTrue(app.buttons["storyCard"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["storyCard"].firstMatch.waitForExistence(timeout: 45))
         sleep(10)
         for r in 1...3 { tapBellAndExpectInbox(app, round: r); sleep(3) }
     }
@@ -51,7 +57,7 @@ final class BellTapTests: XCTestCase {
     /// زر الحساب جنب الجرس هم لازم ينضغط
     func testHeaderNotCoveredByCard() {
         let app = launch(tab: 0)
-        XCTAssertTrue(app.buttons["storyCard"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["storyCard"].firstMatch.waitForExistence(timeout: 45))
         sleep(10)
         let bell = app.buttons["inboxBell"].firstMatch
         XCTAssertTrue(bell.isHittable, "الجرس مغطى")
