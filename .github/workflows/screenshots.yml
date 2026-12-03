@@ -41,7 +41,7 @@ jobs:
           for L in "https://apps.apple.com/us/app/instagram/id389801252" "https://apps.apple.com/iq/app/apple-developer/id640199958?l=ar"; do
             N=$((N+1))
             xcrun simctl terminate "$UDID" com.ipastrong.sign || true
-            xcrun simctl launch "$UDID" com.ipastrong.sign -startTab 4 -searchQuery "$L"
+            xcrun simctl launch "$UDID" com.ipastrong.sign -startTab 4 -uiTest YES -searchQuery "$L"
             sleep 30
             xcrun simctl io "$UDID" screenshot shots/appstore-link-$N.png
           done
@@ -50,6 +50,7 @@ jobs:
           # موجود: صفحة Instagram ونسخه بالمتجر. مو موجود: زر الطلب
           grep -qi "instagram" shots/appstore-link-1.txt
           grep -qi "developer" shots/appstore-link-2.txt
+          grep -q "اطلب" shots/appstore-link-2.txt
       - name: Parallel download matches the original file
         env:
           TEST_URL: https://github.com/OatmealDome/dolphin/releases/download/3.2.1/DolphiniOS-NJB-3.2.1-213.ipa

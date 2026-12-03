@@ -377,6 +377,9 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
 
 enum Notifier {
     static func requestPermission() {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "uiTest") { return } // فحص المحاكي: بدون تنبيه يغطي الشاشة
+        #endif
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
     static func post(title: String, body: String, installKey: String? = nil, file: URL? = nil) {

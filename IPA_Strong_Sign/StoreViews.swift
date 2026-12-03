@@ -550,7 +550,7 @@ struct SearchView: View {
         NavigationStack {
             Group {
                 if let ref = AppStoreLink.parse(query) {
-                    AppStoreLinkView(ref: ref)
+                    AppStoreLinkView(ref: ref).id(ref)
                 } else if query.trimmingCharacters(in: .whitespaces).isEmpty && filter == .all {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24) {
