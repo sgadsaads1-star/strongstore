@@ -59,6 +59,9 @@ jobs:
           xcrun simctl launch "$UDID" com.ipastrong.sign -startTab 3 -selfTestDownload "$TEST_URL"
           for i in $(seq 1 90); do [ -f "$DATA/Documents/selftest-download.json" ] && break; sleep 4; done
           xcrun simctl io "$UDID" screenshot shots/download-done.png || true
+          echo "--- app log"; xcrun simctl spawn "$UDID" log show --last 10m --style compact --predicate 'eventMessage CONTAINS "[SelfTest]"' | tail -60 || true
+          echo "--- files"; ls -la "$DATA/Documents" "$DATA/Documents/Incoming" 2>/dev/null || true
+          echo "--- saved state"; plutil -p "$DATA/Library/Preferences/com.ipastrong.sign.plist" 2>/dev/null | grep -v -i "token\|cert\|p12\|password" | head -40 || true
           cat "$DATA/Documents/selftest-download.json"
           python3 - "$DATA/Documents/selftest-download.json" "$REF" "$SIZE" <<'PY'
           import json, sys

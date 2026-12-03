@@ -11,10 +11,14 @@ enum SelfTest {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("selftest-download.json")
     }
 
+    /// سطر بالسجل (يطلع بـ `log show` بالـ workflow)
+    static func log(_ text: String) { NSLog("[SelfTest] %@", text) }
+
     @MainActor static func startIfRequested() {
         guard let raw = UserDefaults.standard.string(forKey: "selfTestDownload"), let url = URL(string: raw) else { return }
         try? FileManager.default.removeItem(at: resultURL)
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            log("start state=\(UIApplication.shared.applicationState.rawValue) url=\(url.absoluteString)")
             TransferCenter.shared.download(url, key: "selftest-\(Int(Date().timeIntervalSince1970))", title: "SelfTest", icon: nil)
         }
     }
@@ -31,6 +35,7 @@ enum SelfTest {
         let out: [String: Any] = ["mode": "parallel", "bytes": bytes, "expected": state.total, "sha256": sha,
                                   "seconds": seconds, "parts": state.parts.count,
                                   "mbps": seconds > 0 ? Double(bytes) * 8 / seconds / 1_000_000 : 0]
+        log("finished bytes=\(bytes) parts=\(state.parts.count) seconds=\(seconds)")
         if let d = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
             try? d.write(to: resultURL, options: .atomic)
         }

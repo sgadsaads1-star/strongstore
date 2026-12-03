@@ -95,6 +95,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         var probe = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         let t = URLSession.shared.dataTask(with: probe) { [weak self] _, resp, err in
+            #if DEBUG
+            SelfTest.log("probe status=\((resp as? HTTPURLResponse)?.statusCode ?? -1) range=\((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") ?? "-") err=\(err.map { "\($0)" } ?? "-")")
+            #endif
             guard let self, err == nil, let http = resp as? HTTPURLResponse, http.statusCode == 206,
                   let total = Self.totalSize(http), total >= Self.minParallelSize
             else { DispatchQueue.main.async { fallback() }; return }
@@ -197,6 +200,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         }
         // الجزء ما كمل: نكمل من نفس النقطة (البيانات المنكتبة ما تضيع)
         let n = countFailure(r.key, r.part, pos: st.parts[r.part].pos)
+        #if DEBUG
+        SelfTest.log("part \(r.part) retry \(n) ok=\(r.ok) pos=\(st.parts[r.part].pos) end=\(st.parts[r.part].end) err=\(error.map { "\($0)" } ?? "-")")
+        #endif
         if !r.ok && n == 1 && st.downloaded == 0 && running.values.allSatisfy({ $0.key != r.key || !$0.ok }) {
             // السيرفر رفض Range من البداية → نرجع للتنزيل العادي
             fallbackToSingle(r.key); return
@@ -221,6 +227,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         st.parts[best].end = mid - 1
         st.parts.append(Part(start: mid, end: old.end, pos: mid))
         states[key] = st
+        #if DEBUG
+        SelfTest.log("steal part \(best) -> new part \(st.parts.count - 1) [\(mid)-\(old.end)]")
+        #endif
         persist()
         launch(key, part: st.parts.count - 1, session: session)
     }
@@ -266,6 +275,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     }
 
     private func fail(_ key: String, _ message: String) {
+        #if DEBUG
+        SelfTest.log("fail \(message)")
+        #endif
         cancelTasks(key)
         if let st = states.removeValue(forKey: key) { try? FileManager.default.removeItem(atPath: st.target) }
         persist()
@@ -276,6 +288,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     }
 
     private func fallbackToSingle(_ key: String) {
+        #if DEBUG
+        SelfTest.log("fallback to single connection")
+        #endif
         cancelTasks(key)
         guard let st = states.removeValue(forKey: key) else { return }
         try? FileManager.default.removeItem(atPath: st.target)
