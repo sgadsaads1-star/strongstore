@@ -82,6 +82,10 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.moveToBackground()
         }
+        // تنزيل بدأ والتطبيق أصلاً غير نشط (فوقه تنبيه): willResignActive ما يتكرر، فننقله هنا
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.moveToBackground()
+        }
     }
 
     private func persist() {

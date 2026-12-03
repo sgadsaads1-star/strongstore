@@ -183,8 +183,8 @@ final class TransferCenter: NSObject, ObservableObject {
         guard !isRunning(key) else { return }
         upsert(Job(id: key, kind: .download, title: title, iconURL: icon, stage: .waiting))
         Notifier.requestPermission()
-        // والتطبيق مفتوح: تنزيل متوازي (عدة اتصالات) إذا السيرفر يدعمه، وإلا اتصال واحد
-        if UIApplication.shared.applicationState == .active {
+        // والتطبيق ظاهر (حتى لو فوقه تنبيه أو مركز التحكم): تنزيل متوازي إذا السيرفر يدعمه، وإلا اتصال واحد
+        if UIApplication.shared.applicationState != .background {
             ParallelDownloads.shared.start(url, key: key, title: title, icon: icon) { [weak self] in
                 self?.singleDownload(url, key: key, title: title, icon: icon)
             }
