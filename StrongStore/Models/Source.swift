@@ -43,7 +43,7 @@ struct AppEntry: Decodable, Identifiable, Hashable {
         bundleIdentifier = (try? c.decode(String.self, forKey: .bundleIdentifier)) ?? ""
         developerName = try? c.decode(String.self, forKey: .developerName)
         subtitle = try? c.decode(String.self, forKey: .subtitle)
-        localizedDescription = try? c.decode(String.self, forKey: .localizedDescription)
+        localizedDescription = (try? c.decode(String.self, forKey: .localizedDescription)).map(CreditFilter.clean)
         iconURL = try? c.decode(String.self, forKey: .iconURL)
         version = try? c.decode(String.self, forKey: .version)
         versionDate = try? c.decode(String.self, forKey: .versionDate)
@@ -186,5 +186,22 @@ enum GameGenre: String, CaseIterable, Identifiable {
         case .Arcade: return "arcade.stick"
         case .Horror: return "moon.fill"
         }
+    }
+}
+
+/// Drops other stores' upload credits from descriptions, whatever source they came from.
+/// App names are never touched (e.g. "Hitv Kira" stays).
+enum CreditFilter {
+    private static let patterns: [NSRegularExpression] = [
+        #"^.*(?:كيرا\s*بلس|@?ikira\s*plus).*$"#,
+        #"^\s*تم\s+الرفع(?:\s+والنشر)?\s+بواسطة.*$"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
+    static func clean(_ text: String) -> String {
+        let kept = text.components(separatedBy: "\n").filter { line in
+            let r = NSRange(line.startIndex..., in: line)
+            return !patterns.contains { $0.firstMatch(in: line, range: r) != nil }
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
