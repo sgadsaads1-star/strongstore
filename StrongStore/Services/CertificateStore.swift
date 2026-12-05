@@ -1,9 +1,10 @@
 import Foundation
 import Security
 import Zsign
+import ZIPFoundation
 
 enum CertificateError: LocalizedError {
-    case badProvision, wrongPassword, cannotRead, missingFiles
+    case badProvision, wrongPassword, cannotRead, missingFiles, mismatch, missingP12, missingProvision
 
     var errorDescription: String? {
         switch self {
@@ -11,6 +12,9 @@ enum CertificateError: LocalizedError {
         case .wrongPassword: return "كلمة مرور الشهادة غير صحيحة، أو ملف p12 تالف."
         case .cannotRead: return "تعذّر قراءة الملف."
         case .missingFiles: return "ملفات الشهادة ناقصة، احذفها واستوردها من جديد."
+        case .mismatch: return "ملف p12 والبروفايل (mobileprovision) مو من نفس الشهادة. اختار الملفين اللي جو ويا بعض."
+        case .missingP12: return "بقي اختيار ملف: الشهادة (.p12)"
+        case .missingProvision: return "بقي اختيار ملف: البروفايل (.mobileprovision)"
         }
     }
 }
@@ -48,13 +52,44 @@ final class CertificateStore: ObservableObject {
     func provisionURL(for c: Certificate) -> URL { folder(for: c).appendingPathComponent("profile.mobileprovision") }
     func password(for c: Certificate) -> String { Keychain.get(c.id.uuidString) ?? "" }
 
-    /// Validates the pair before keeping anything: profile must parse and the
-    /// password must open the p12.
-    func importCertificate(p12 p12Source: URL, provision provSource: URL, password: String) throws -> Certificate {
-        let p12 = try readScoped(p12Source)
-        let prov = try readScoped(provSource)
+    /// Accepts the files the user picked: a .p12 + .mobileprovision, or a .zip
+    /// holding them (password from a .txt inside if present).
+    func importFiles(_ urls: [URL], password typed: String) async throws -> Certificate {
+        var p12: Data?, prov: Data?, zipPassword: String?
+        for url in urls {
+            switch url.pathExtension.lowercased() {
+            case "p12", "pfx": p12 = try readScoped(url)
+            case "mobileprovision": prov = try readScoped(url)
+            case "zip":
+                let found = try Self.unpackZip(url)
+                p12 = p12 ?? found.p12; prov = prov ?? found.provision; zipPassword = found.password
+            default: break
+            }
+        }
+        guard let p12 else { throw CertificateError.missingP12 }
+        guard let prov else { throw CertificateError.missingProvision }
+        let password = typed.isEmpty ? (zipPassword ?? "") : typed
+        return try await importCertificate(p12: p12, provision: prov, password: password)
+    }
+
+    /// Validates the pair before keeping anything: profile parses, password opens
+    /// the p12, and the p12's certificate is one the profile was issued for.
+    func importCertificate(p12: Data, provision prov: Data, password: String) async throws -> Certificate {
         guard let info = ProvisionInfo.parse(prov) else { throw CertificateError.badProvision }
-        guard Self.passwordOpens(p12: p12, password: password) else { throw CertificateError.wrongPassword }
+
+        switch Self.openWithSecurity(p12: p12, password: password) {
+        case .opened(let certDER):
+            if !info.developerCertificates.isEmpty, let certDER, !info.developerCertificates.contains(certDER) {
+                throw CertificateError.mismatch
+            }
+        case .wrongPassword:
+            throw CertificateError.wrongPassword
+        case .unsupported:
+            // OpenSSL 3 / AES-256 p12 (SecPKCS12Import -26275): let zsign's OpenSSL decide (spec bug #9).
+            guard await Self.opensWithOpenSSL(p12: p12, provision: prov, password: password) else {
+                throw CertificateError.wrongPassword
+            }
+        }
 
         let cert = Certificate(id: UUID(), name: info.name, teamName: info.teamName, teamID: info.teamID,
                                appIDName: info.appIDName, expiration: info.expiration,
@@ -113,11 +148,68 @@ final class CertificateStore: ObservableObject {
         return d
     }
 
-    /// Security.framework opens legacy (RC2/3DES) p12 files too.
-    static func passwordOpens(p12: Data, password: String) -> Bool {
+    enum P12Result { case opened(Data?), wrongPassword, unsupported }
+
+    /// Security.framework handles legacy (RC2/3DES) p12 files; returns the leaf certificate DER.
+    static func openWithSecurity(p12: Data, password: String) -> P12Result {
         var items: CFArray?
         let status = SecPKCS12Import(p12 as CFData, [kSecImportExportPassphrase as String: password] as CFDictionary, &items)
-        return status == errSecSuccess
+        switch status {
+        case errSecSuccess:
+            guard let first = (items as? [[String: Any]])?.first,
+                  let identityRef = first[kSecImportItemIdentity as String] else { return .opened(nil) }
+            let identity = identityRef as! SecIdentity
+            var cert: SecCertificate?
+            SecIdentityCopyCertificate(identity, &cert)
+            return .opened(cert.map { SecCertificateCopyData($0) as Data })
+        case errSecAuthFailed:
+            return .wrongPassword
+        default:
+            return .unsupported
+        }
+    }
+
+    /// zsign/OpenSSL fallback. Its "Unable to initialize certificate" means the password is wrong.
+    static func opensWithOpenSSL(p12: Data, provision: Data, password: String) async -> Bool {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("p12check-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let p = dir.appendingPathComponent("c.p12"), v = dir.appendingPathComponent("p.mobileprovision")
+        guard (try? p12.write(to: p)) != nil, (try? provision.write(to: v)) != nil else { return false }
+        let message: String? = await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                Zsign.checkRevokage(provisionPath: v.path, p12Path: p.path, p12Password: password) { _, _, error in
+                    cont.resume(returning: error)
+                }
+            }
+        }
+        return !(message ?? "").contains("Unable to initialize certificate")
+    }
+
+    struct ZipFound { var p12: Data?; var provision: Data?; var password: String? }
+
+    static func unpackZip(_ url: URL) throws -> ZipFound {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        do { try FileManager.default.unzipItem(at: url, to: dir) } catch { throw CertificateError.cannotRead }
+        var found = ZipFound()
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        for f in files where !f.path.contains("__MACOSX") {
+            switch f.pathExtension.lowercased() {
+            case "p12", "pfx": found.p12 = found.p12 ?? (try? Data(contentsOf: f))
+            case "mobileprovision": found.provision = found.provision ?? (try? Data(contentsOf: f))
+            case "txt":
+                let name = f.deletingPathExtension().lastPathComponent.lowercased()
+                if found.password == nil || name.contains("pass") {
+                    let text = (try? String(contentsOf: f, encoding: .utf8)) ?? ""
+                    let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+                    // "Password: 1234" or just "1234"
+                    found.password = line.components(separatedBy: ":").last?.trimmingCharacters(in: .whitespaces)
+                }
+            default: break
+            }
+        }
+        return found
     }
 
     private func load() {

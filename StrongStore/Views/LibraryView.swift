@@ -48,12 +48,12 @@ struct LibraryView: View {
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationBarHidden(true)
-            .fileImporter(isPresented: $importIPA, allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data, .zip, .data]) { result in
-                guard case .success(let url) = result else { return }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do { try library.add(file: url, move: false); nav.show("تمت إضافة التطبيق للمكتبة") }
-                catch { nav.show((error as? LocalizedError)?.errorDescription ?? "Info.plist غير صالح.") }
+            .sheet(isPresented: $importIPA) {
+                DocumentPicker(types: [FileTypes.ipa, .zip, .data]) { urls in
+                    guard let url = urls.first else { return }
+                    do { try library.add(file: url, move: true); nav.show("تمت إضافة التطبيق للمكتبة") }
+                    catch { nav.show((error as? LocalizedError)?.errorDescription ?? "Info.plist غير صالح.") }
+                }
             }
             .sheet(isPresented: $showLink) { AddFromLinkView() }
             .sheet(isPresented: $showCert) { ImportCertificateView() }

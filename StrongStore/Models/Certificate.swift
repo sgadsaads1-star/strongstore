@@ -28,6 +28,7 @@ struct ProvisionInfo {
     let expiration: Date
     let isEnterprise: Bool
     let deviceCount: Int
+    let developerCertificates: [Data]
 
     static func parse(_ data: Data) -> ProvisionInfo? {
         guard let start = data.range(of: Data("<?xml".utf8)),
@@ -44,7 +45,8 @@ struct ProvisionInfo {
             appIDName: plist["AppIDName"] as? String ?? "",
             expiration: exp,
             isEnterprise: plist["ProvisionsAllDevices"] as? Bool ?? false,
-            deviceCount: (plist["ProvisionedDevices"] as? [String])?.count ?? 0
+            deviceCount: (plist["ProvisionedDevices"] as? [String])?.count ?? 0,
+            developerCertificates: plist["DeveloperCertificates"] as? [Data] ?? []
         )
     }
 }

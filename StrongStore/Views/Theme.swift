@@ -2,14 +2,24 @@ import SwiftUI
 
 /// Colours taken from the old StrongStore screens.
 enum Theme {
-    static let bg = Color(red: 0.067, green: 0.075, blue: 0.098)        // #111319
-    static let card = Color(red: 0.106, green: 0.118, blue: 0.149)      // #1B1E26
-    static let cardHigh = Color(red: 0.145, green: 0.157, blue: 0.192)  // #252831
-    static let accent = Color(red: 0.165, green: 0.659, blue: 0.902)    // #2AA8E6
-    static let pill = Color(red: 0.180, green: 0.192, blue: 0.227)      // #2E313A
-    static let secondary = Color.white.opacity(0.55)
+    static let bg = Color(hex: 0x0D1117)        // paper
+    static let card = Color(hex: 0x151B23)      // card
+    static let cardHigh = Color(hex: 0x1E2630)
+    static let accent = Color(hex: 0x3BB8E6)    // accent
+    static let pill = Color(hex: 0x222A35)
+    static let ink = Color(hex: 0xEEF2F6)
+    static let secondary = Color(hex: 0x7D8894) // ink3
+    static let games = Color(hex: 0xFF4D5A)
+    static let ok = Color(hex: 0x2BC4A0)
+    static let gold = Color(hex: 0xE0A93A)
     static let separator = Color.white.opacity(0.07)
     static let radius: CGFloat = 18
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
 }
 
 // MARK: - Buttons
@@ -148,9 +158,11 @@ struct HeroCard: View {
         ZStack(alignment: .bottom) {
             RemoteImage(url: app.screenshots.first ?? app.iconURL.flatMap(URL.init(string:)))
                 .frame(maxWidth: .infinity)
-                .frame(height: 330)
+                .frame(height: 400)
                 .clipped()
+                .allowsHitTesting(false)
             LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .center, endPoint: .bottom)
+                .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(label).font(.caption.weight(.semibold)).foregroundColor(Theme.secondary)
@@ -173,7 +185,8 @@ struct HeroCard: View {
         }
         .frame(height: 400)
         .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 

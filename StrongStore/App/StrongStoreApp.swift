@@ -12,6 +12,7 @@ struct StrongStoreApp: App {
     init() {
         // Bigger image cache so icons and screenshots don't reload on every scroll.
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 512 << 20)
+        Signer.cleanStaleWorkDirs()
     }
 
     var body: some Scene {

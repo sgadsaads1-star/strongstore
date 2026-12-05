@@ -52,9 +52,11 @@ struct AppDetailView: View {
     private var header: some View {
         ZStack(alignment: .bottom) {
             RemoteImage(url: app.screenshots.first ?? app.iconURL.flatMap(URL.init(string:)))
-                .frame(height: 300).frame(maxWidth: .infinity).clipped()
+                .frame(height: 330).frame(maxWidth: .infinity).clipped()
                 .blur(radius: app.screenshots.isEmpty ? 30 : 0)
+                .allowsHitTesting(false)
             LinearGradient(colors: [.clear, Theme.bg], startPoint: .center, endPoint: .bottom)
+                .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 14) {
                 AppIcon(url: app.iconURL, size: 96)
                 VStack(alignment: .leading, spacing: 6) {

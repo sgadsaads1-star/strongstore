@@ -20,7 +20,7 @@ struct SignedPackage {
 }
 
 enum SignError: LocalizedError {
-    case download(String), hashMismatch, notIPA, noApp, signFailed, noInfo, noCertificate
+    case download(String), hashMismatch, notIPA, noApp, signFailed, noInfo, noCertificate, noSpace(Int64)
 
     var errorDescription: String? {
         switch self {
@@ -30,7 +30,8 @@ enum SignError: LocalizedError {
         case .noApp: return "ما لقيت التطبيق داخل مجلد Payload."
         case .signFailed: return "فشل التوقيع. تأكد إن الشهادة والبروفايل متطابقين وغير ملغيين."
         case .noInfo: return "تعذّر قراءة معلومات التطبيق بعد التوقيع."
-        case .noCertificate: return "ما عندك شهادة. استورد شهادتك من تبويب الشهادات أولاً."
+        case .noCertificate: return "ما عندك شهادة. أضفها من المكتبة ← شهادة."
+        case .noSpace(let n): return "المساحة ما تكفي. تحتاج \(ByteCountFormatter.string(fromByteCount: n, countStyle: .file)) زيادة."
         }
     }
 }
@@ -79,6 +80,7 @@ final class Signer {
                       certificate: (p12: String, provision: String, password: String),
                       options: SignOptions,
                       progress: @escaping (Stage) -> Void) async throws -> SignedPackage {
+        try Self.ensureSpace(for: source)
         progress(.extracting)
         let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
         do { try fm.unzipItem(at: source, to: unpacked) } catch { throw SignError.notIPA }
@@ -100,6 +102,31 @@ final class Signer {
                        compressionMethod: .deflate)
         try? fm.removeItem(at: unpacked)
         return SignedPackage(ipaURL: out, bundleID: bid, name: name, version: version, workDir: work)
+    }
+
+    /// Unpacked app + signed IPA + margin. Clears stale work folders first, then
+    /// tells the user exactly how much is missing instead of "corrupt file".
+    static func ensureSpace(for ipa: URL) throws {
+        let size = (try? FileManager.default.attributesOfItem(atPath: ipa.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let needed = size * 3 + 200 * 1024 * 1024
+        if freeSpace() < needed { cleanStaleWorkDirs() }
+        let free = freeSpace()
+        if free < needed { throw SignError.noSpace(needed - free) }
+    }
+
+    static func freeSpace() -> Int64 {
+        let v = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return v?.volumeAvailableCapacityForImportantUsage ?? .max
+    }
+
+    /// Folders left behind when iOS killed the app mid-sign (can be >1 GB each).
+    static func cleanStaleWorkDirs(olderThan age: TimeInterval = 30 * 60) {
+        let tmp = FileManager.default.temporaryDirectory
+        let items = (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for u in items where ["sign-", "p12check-", "import-", "dl-"].contains(where: { u.lastPathComponent.hasPrefix($0) }) {
+            let d = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if Date().timeIntervalSince(d) > age { try? FileManager.default.removeItem(at: u) }
+        }
     }
 
     private static func makeWorkDir() throws -> URL {

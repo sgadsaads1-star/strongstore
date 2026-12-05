@@ -66,73 +66,81 @@ struct ImportCertificateView: View {
     @EnvironmentObject private var store: CertificateStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var p12: URL?
-    @State private var provision: URL?
+    @State private var files: [URL] = []
     @State private var password = ""
-    @State private var picking: Kind?
+    @State private var picking = false
     @State private var error: String?
     @State private var working = false
 
-    enum Kind: Identifiable { case p12, provision; var id: Self { self } }
-
-    private static let p12Type = UTType(filenameExtension: "p12") ?? .data
-    private static let provType = UTType(filenameExtension: "mobileprovision") ?? .data
+    private var hasP12: Bool { files.contains { ["p12", "pfx", "zip"].contains($0.pathExtension.lowercased()) } }
+    private var hasProv: Bool { files.contains { ["mobileprovision", "zip"].contains($0.pathExtension.lowercased()) } }
 
     var body: some View {
         NavigationView {
             Form {
-                Section("الملفات") {
-                    Button { picking = .p12 } label: {
-                        row("ملف الشهادة (p12)", p12?.lastPathComponent)
+                Section {
+                    Button { picking = true } label: {
+                        Label("اختيار ملفات الشهادة", systemImage: "doc.badge.plus")
                     }
-                    Button { picking = .provision } label: {
-                        row("البروفايل (mobileprovision)", provision?.lastPathComponent)
-                    }
+                    Text("اختر ملفَي p12 و mobileprovision معًا، أو ملف zip الخاص بالشهادة")
+                        .font(.caption).foregroundColor(Theme.secondary)
                 }
-                Section("كلمة المرور") {
-                    SecureField("كلمة مرور الشهادة", text: $password)
+                Section {
+                    row("ملف الشهادة (.p12)", hasP12)
+                    row("ملف البروفايل (.mobileprovision)", hasProv)
+                }
+                Section("كلمة مرور p12") {
+                    SecureField("كلمة المرور", text: $password)
                         .textContentType(.password)
                         .autocorrectionDisabled()
                 }
-                if let error { Section { Text(error).foregroundColor(.red) } }
+                if let error { Section { Text(error).foregroundColor(Theme.games) } }
                 Section {
                     Text("الشهادة تبقى على جهازك بس. كلمة المرور تنحفظ بالـ Keychain، وما ترسل لأي سيرفر.")
-                        .font(.footnote).foregroundColor(.secondary)
+                        .font(.footnote).foregroundColor(Theme.secondary)
                 }
             }
-            .navigationTitle("استيراد شهادة")
+            .navigationTitle("إضافة شهادة")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("إلغاء") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("حفظ") { save() }.disabled(p12 == nil || provision == nil || working)
+                    if working { ProgressView() } else {
+                        Button("حفظ الشهادة") { save() }.disabled(!hasP12 || !hasProv)
+                    }
                 }
             }
-            .fileImporter(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
-                          allowedContentTypes: picking == .p12 ? [Self.p12Type, .data] : [Self.provType, .data]) { result in
-                guard case .success(let url) = result else { return }
-                if picking == .p12 { p12 = url } else { provision = url }
-                picking = nil
+            .sheet(isPresented: $picking) {
+                DocumentPicker(types: FileTypes.certificateSet, multiple: true) { urls in
+                    // Merge with earlier picks; a new file of the same type replaces the old one.
+                    for u in urls {
+                        files.removeAll { $0.pathExtension.lowercased() == u.pathExtension.lowercased() }
+                        files.append(u)
+                    }
+                    error = nil
+                }
             }
         }
     }
 
-    private func row(_ title: String, _ value: String?) -> some View {
+    private func row(_ title: String, _ done: Bool) -> some View {
         HStack {
             Text(title)
             Spacer()
-            Text(value ?? "اختيار").foregroundColor(value == nil ? .accentColor : .secondary).lineLimit(1)
+            Image(systemName: done ? "checkmark.circle.fill" : "circle").foregroundColor(done ? Theme.ok : Theme.secondary)
         }
     }
 
     private func save() {
-        guard let p12, let provision else { return }
         working = true
-        defer { working = false }
-        do {
-            _ = try store.importCertificate(p12: p12, provision: provision, password: password)
-            dismiss()
-        } catch {
-            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        Task {
+            defer { working = false }
+            do {
+                _ = try await store.importFiles(files, password: password)
+                dismiss()
+            } catch {
+                self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 }

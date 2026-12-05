@@ -2,7 +2,7 @@ name: StrongStore
 options:
   bundleIdPrefix: com.ipastrong
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "16.0"
 packages:
   # zsign signing engine (MIT). Pinned by commit: the package uses unsafeFlags,
   # which SwiftPM only allows for revision/branch dependencies.
