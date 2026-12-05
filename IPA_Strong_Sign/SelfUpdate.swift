@@ -127,7 +127,13 @@ final class SelfUpdater: ObservableObject {
             let supported = info.minIOS.map { UIDevice.current.systemVersion.compare($0, options: .numeric) != .orderedAscending } ?? true
             available = info.build > Self.currentBuild && supported ? info : nil
             if userInitiated { lastError = available == nil ? "عندك آخر إصدار ✓" : nil }
+            #if DEBUG
+            NSLog("[selfupdate] build %d vs %d -> %@", info.build, Self.currentBuild, available != nil ? "yes" : "no")
+            #endif
         } catch {
+            #if DEBUG
+            NSLog("[selfupdate] error: %@", String(describing: error))
+            #endif
             available = nil
             if userInitiated { lastError = error.localizedDescription }
         }

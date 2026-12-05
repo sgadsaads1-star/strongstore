@@ -43,8 +43,9 @@ struct IPAStrongApp: App {
                 .task {
                     Notifier.requestPermission()
                     if let v = SelfUpdater.shared.justUpdatedTo { model.flash("تحدّث المتجر للإصدار \(v) ✓") }
+                    // فحص تحديث المتجر ما ينتظر تحميل الكتالوج
+                    Task { await SelfUpdater.shared.check() }
                     await model.loadCachedCatalog(); await model.refresh()
-                    await SelfUpdater.shared.check()
                 }
                 .onChange(of: phase) { p in
                     if p == .background { UpdateWatcher.schedule() }
