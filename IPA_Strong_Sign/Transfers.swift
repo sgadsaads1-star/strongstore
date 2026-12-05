@@ -344,7 +344,7 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
             if let error, (error as NSError).code != NSURLErrorCancelled {
                 // iOS يعطي resume data: الجزء يكمل من نفس النقطة بدل ما يبدي من جديد
                 let rd = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-                ParallelDownloads.shared.backgroundPartFailed(key: meta.key, part: part, resumeData: rd)
+                ParallelDownloads.shared.backgroundPartFailed(key: meta.key, part: part, resumeData: rd, response: task.response as? HTTPURLResponse)
             }
             return
         }

@@ -9,6 +9,33 @@ import UIKit
 /// - من تطلع من التطبيق: الأجزاء الباقية تنتقل لجلسة الخلفية (كل جزء طلب Range) وتكمل.
 /// - الحالة تنحفظ، فإذا التطبيق انسد يكمل من نفس النقطة.
 /// - إذا السيرفر ما يدعم Range أو الملف صغير: تنزيل عادي باتصال واحد.
+/// سيرفرات محدودة (iKiraPlus): اتصالات أقل، محاولات محدودة بانتظار متزايد، وتوقف فوري إذا رفض السيرفر.
+/// باقي المصادر تبقى على السلوك العادي.
+enum DownloadPolicy {
+    static let gentleHosts: Set<String> = ["dl.ikiraplus.workers.dev"]
+    static func isGentle(_ url: URL) -> Bool { gentleHosts.contains(url.host?.lowercased() ?? "") }
+    static let gentleConnections = 4
+    static let gentleRetries = 3
+    /// أطول انتظار نقبله من Retry-After قبل ما نوقف التنزيل
+    static let maxRetryAfter: Double = 300
+
+    /// انتظار متزايد مع عشوائية: 1-2 ث، 2-4 ث، 4-8 ث...
+    static func backoff(_ attempt: Int) -> Double {
+        let base = min(30, pow(2, Double(max(0, attempt - 1))))
+        return base + Double.random(in: 0...base)
+    }
+
+    /// Retry-After: ثواني أو تاريخ HTTP
+    static func retryAfter(_ http: HTTPURLResponse?) -> Double? {
+        guard let v = http?.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces), !v.isEmpty else { return nil }
+        if let n = Double(v) { return max(0, n) }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return f.date(from: v).map { max(0, $0.timeIntervalSinceNow) }
+    }
+}
+
 final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     static let shared = ParallelDownloads()
 
@@ -38,21 +65,26 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         /// أكثر عدد اتصالات يقبله السيرفر لهذا التنزيل (ينعرف لما يرفض اتصال)
         var cap: Int?
         var downloaded: Int64 { parts.reduce(0) { $0 + ($1.pos - $1.start) } }
+        var gentle: Bool { DownloadPolicy.isGentle(url) }
+        var limit: Int { min(cap ?? Int.max, gentle ? DownloadPolicy.gentleConnections : ParallelDownloads.maxConnections) }
+        var maxRetries: Int { gentle ? DownloadPolicy.gentleRetries : ParallelDownloads.maxStalledRetries }
     }
 
     private let q = DispatchQueue(label: "com.ipastrong.sign.parallel")
     private var states: [String: State] = [:]
-    private struct Running { let key: String; let part: Int; let session: Int; let fh: FileHandle; var ok = false }
+    private struct Running { let key: String; let part: Int; let session: Int; let fh: FileHandle; var ok = false; var status = 0; var retryAfter: Double? }
     private var running: [ObjectIdentifier: Running] = [:]   // الطلب → جزء (taskIdentifier يتكرر بين الجلسات)
     private var retries: [String: Int] = [:]           // "key#part" → محاولات متتالية بدون تقدّم
     private var attemptStart: [String: Int64] = [:]    // "key#part" → النقطة اللي بدت منها آخر محاولة
     private var shown: [String: Double] = [:]          // آخر نسبة انعرضت (ما ترجع لورا)
+    private var notBefore: [String: Date] = [:]        // "key#part" → ما ينطلب قبل هذا الوقت (انتظار بين المحاولات)
     static let maxStalledRetries = 12
 
     /// يحسب محاولة فاشلة: إذا الجزء تقدّم من آخر محاولة، العدّاد يرجع صفر (الشبكة بطيئة مو مقطوعة)
-    private func countFailure(_ key: String, _ i: Int, pos: Int64) -> Int {
+    /// بالسيرفرات المحدودة العدّاد ما يرجع صفر أبداً (حد ثابت للمحاولات)
+    private func countFailure(_ key: String, _ i: Int, pos: Int64, gentle: Bool = false) -> Int {
         let rk = "\(key)#\(i)"
-        if let s = attemptStart[rk], pos > s { retries[rk] = 0 }
+        if !gentle, let s = attemptStart[rk], pos > s { retries[rk] = 0 }
         attemptStart[rk] = pos
         let n = (retries[rk] ?? 0) + 1
         retries[rk] = n
@@ -116,6 +148,10 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             #if DEBUG
             SelfTest.log("probe status=\((resp as? HTTPURLResponse)?.statusCode ?? -1) range=\((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") ?? "-") err=\(err.map { "\($0)" } ?? "-")")
             #endif
+            if DownloadPolicy.isGentle(url), (resp as? HTTPURLResponse)?.statusCode == 403 {
+                DispatchQueue.main.async { TransferCenter.shared.update(key) { $0.stage = .failed("فشل التنزيل: السيرفر رفض الطلب (403)") } }
+                return
+            }
             guard let self, err == nil, let http = resp as? HTTPURLResponse, http.statusCode == 206,
                   let total = Self.totalSize(http), total >= Self.minParallelSize
             else { DispatchQueue.main.async { fallback() }; return }
@@ -144,7 +180,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         let target = dir.appendingPathComponent(UUID().uuidString + ".part")
         FileManager.default.createFile(atPath: target.path, contents: nil)
 
-        let n = Int(max(2, min(Int64(Self.maxConnections), total / Self.minPartSize)))
+        let limit = DownloadPolicy.isGentle(url) ? DownloadPolicy.gentleConnections : Self.maxConnections
+        let n = Int(max(2, min(Int64(limit), total / Self.minPartSize)))
         let size = (total + Int64(n) - 1) / Int64(n)
         var parts: [Part] = []
         var s: Int64 = 0
@@ -167,7 +204,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
               // نفس القطعة ما تنطلب مرتين بنفس الوقت
               !running.values.contains(where: { $0.key == key && $0.part == i }),
               // ولا أكثر من الاتصالات اللي يقبلها السيرفر: القطعة تنتظر لحد ما يفرغ اتصال
-              running.values.filter({ $0.key == key }).count < (st.cap ?? Self.maxConnections),
+              running.values.filter({ $0.key == key }).count < st.limit,
+              // قطعة تنتظر دورها بعد فشل (انتظار متزايد): ما تنطلب قبل وقتها
+              (notBefore["\(key)#\(i)"] ?? .distantPast).timeIntervalSinceNow <= 0.05,
               let fh = FileHandle(forWritingAtPath: st.target) else { return }
         let p = st.parts[i]
         var r = URLRequest(url: st.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
@@ -184,7 +223,12 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         // لازم 206 ويبدأ بالضبط من النقطة اللي طلبناها — بعض السيرفرات/الكاش ترجّع قطعة ثانية
-        guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+        let http = response as? HTTPURLResponse
+        if var r = running[ObjectIdentifier(dataTask)] {
+            r.status = http?.statusCode ?? 0; r.retryAfter = DownloadPolicy.retryAfter(http)
+            running[ObjectIdentifier(dataTask)] = r
+        }
+        guard let http, http.statusCode == 206,
               var r = running[ObjectIdentifier(dataTask)], let st = states[r.key],
               Self.rangeStart(http) == st.parts[r.part].pos else {
             completionHandler(.cancel); return
@@ -219,12 +263,14 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             else if !launchWaiting(r.key, session: r.session) { steal(r.key, session: r.session) }
             return
         }
+        // السيرفر المحدود رفض: نوقف فوراً بدون محاولات
+        if st.gentle && r.status == 403 { fail(r.key, "السيرفر رفض الطلب (403)"); return }
         // الجزء ما كمل: نكمل من نفس النقطة (البيانات المنكتبة ما تضيع)
-        let n = countFailure(r.key, r.part, pos: st.parts[r.part].pos)
+        let n = countFailure(r.key, r.part, pos: st.parts[r.part].pos, gentle: st.gentle)
         #if DEBUG
         SelfTest.log("part \(r.part) retry \(n) ok=\(r.ok) pos=\(st.parts[r.part].pos) end=\(st.parts[r.part].end) err=\(error.map { "\($0)" } ?? "-")")
         #endif
-        if !r.ok && n == 1 && st.downloaded == 0 && running.values.allSatisfy({ $0.key != r.key || !$0.ok }) {
+        if !st.gentle && !r.ok && n == 1 && st.downloaded == 0 && running.values.allSatisfy({ $0.key != r.key || !$0.ok }) {
             // السيرفر رفض Range من البداية → نرجع للتنزيل العادي
             fallbackToSingle(r.key); return
         }
@@ -237,8 +283,15 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             SelfTest.log("server limit: continue with \(cap) connections")
             #endif
         }
-        if n <= Self.maxStalledRetries {
-            q.asyncAfter(deadline: .now() + Double(min(n, 10))) { [weak self] in self?.launch(r.key, part: r.part) }
+        if n <= st.maxRetries {
+            var delay = st.gentle ? DownloadPolicy.backoff(n) : Double(min(n, 10))
+            if st.gentle, r.status == 429 {
+                let wait = r.retryAfter ?? delay
+                guard wait <= DownloadPolicy.maxRetryAfter else { fail(r.key, "السيرفر مشغول، حاول بعدين (429)"); return }
+                delay = max(delay, wait)
+            }
+            if st.gentle { notBefore["\(r.key)#\(r.part)"] = Date().addingTimeInterval(delay) }
+            q.asyncAfter(deadline: .now() + delay) { [weak self] in self?.launch(r.key, part: r.part) }
         } else {
             fail(r.key, (error as NSError?)?.localizedDescription ?? "انقطع التنزيل")
         }
@@ -293,6 +346,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         guard let st = states.removeValue(forKey: key) else { return }
         persist()
         retries = retries.filter { !$0.key.hasPrefix(key + "#") }
+        notBefore = notBefore.filter { !$0.key.hasPrefix(key + "#") }
         let part = URL(fileURLWithPath: st.target)
         let dest = part.deletingPathExtension().appendingPathExtension("ipa")
         do { try FileManager.default.moveItem(at: part, to: dest) }
@@ -388,7 +442,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
                   size == st.parts[i].end - st.parts[i].pos + 1,
                   let src = try? FileHandle(forReadingFrom: file),
                   let dst = FileHandle(forWritingAtPath: st.target) else {
-                backgroundPartFailed(key: key, part: i); return
+                backgroundPartFailed(key: key, part: i, response: response as? HTTPURLResponse); return
             }
             defer { try? src.close(); try? dst.close() }
             var pos = st.parts[i].pos
@@ -420,20 +474,33 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     }
 
     /// جزء فشل بجلسة الخلفية: يكمل من نفس النقطة (resume data) إذا ممكن، وإلا يعيد طلبه
-    func backgroundPartFailed(key: String, part i: Int, resumeData: Data? = nil) {
+    func backgroundPartFailed(key: String, part i: Int, resumeData: Data? = nil, response: HTTPURLResponse? = nil) {
         q.async { [self] in
             guard let st = states[key], i < st.parts.count, !st.parts[i].isDone else { return }
+            if st.gentle && response?.statusCode == 403 { fail(key, "السيرفر رفض الطلب (403)"); return }
             let inFlight = bgWritten[key]?[i] ?? 0
-            let n = countFailure(key, i, pos: st.parts[i].pos + inFlight)
-            guard n <= Self.maxStalledRetries else { fail(key, "انقطع التنزيل"); return }
-            if let resumeData {
-                transfers.backgroundPartResume(resumeData, key: key, title: st.title, icon: st.icon, part: i)
-                return
+            let n = countFailure(key, i, pos: st.parts[i].pos + inFlight, gentle: st.gentle)
+            guard n <= st.maxRetries else { fail(key, "انقطع التنزيل"); return }
+            var delay: Double = 0
+            if st.gentle {
+                delay = DownloadPolicy.backoff(n)
+                if response?.statusCode == 429 {
+                    let wait = DownloadPolicy.retryAfter(response) ?? delay
+                    guard wait <= DownloadPolicy.maxRetryAfter else { fail(key, "السيرفر مشغول، حاول بعدين (429)"); return }
+                    delay = max(delay, wait)
+                }
             }
-            bgWritten[key]?[i] = nil
-            var r = URLRequest(url: st.url)
-            r.setValue("bytes=\(st.parts[i].pos)-\(st.parts[i].end)", forHTTPHeaderField: "Range")
-            transfers.backgroundPart(r, key: key, title: st.title, icon: st.icon, part: i)
+            q.asyncAfter(deadline: .now() + delay) { [self] in
+                guard let st = states[key], i < st.parts.count, !st.parts[i].isDone else { return }
+                if let resumeData {
+                    transfers.backgroundPartResume(resumeData, key: key, title: st.title, icon: st.icon, part: i)
+                    return
+                }
+                bgWritten[key]?[i] = nil
+                var r = URLRequest(url: st.url)
+                r.setValue("bytes=\(st.parts[i].pos)-\(st.parts[i].end)", forHTTPHeaderField: "Range")
+                transfers.backgroundPart(r, key: key, title: st.title, icon: st.icon, part: i)
+            }
         }
     }
 
