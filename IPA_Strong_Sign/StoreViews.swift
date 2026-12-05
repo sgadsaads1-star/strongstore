@@ -39,6 +39,7 @@ struct TodayView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     PageHeader(title: "اليوم", kicker: dateLine)
+                    SelfUpdateCard()
 
                     CatalogGate {
                         let sh = model.shelves

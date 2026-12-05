@@ -40,10 +40,17 @@ struct IPAStrongApp: App {
                 .environment(\.locale, Locale(identifier: "ar"))
                 .preferredColorScheme(Appearance(rawValue: appearance)?.scheme)
                 .tint(Theme.accent)
-                .task { Notifier.requestPermission(); await model.loadCachedCatalog(); await model.refresh() }
+                .task {
+                    Notifier.requestPermission()
+                    if let v = SelfUpdater.shared.justUpdatedTo { model.flash("تحدّث المتجر للإصدار \(v) ✓") }
+                    await model.loadCachedCatalog(); await model.refresh()
+                    await SelfUpdater.shared.check()
+                }
                 .onChange(of: phase) { p in
                     if p == .background { UpdateWatcher.schedule() }
-                    if p == .active, model.lastUpdated.map({ Date().timeIntervalSince($0) > 600 }) ?? false { Task { await model.refresh() } }
+                    if p == .active, model.lastUpdated.map({ Date().timeIntervalSince($0) > 600 }) ?? false {
+                        Task { await model.refresh(); await SelfUpdater.shared.check() }
+                    }
                 }
                 .onOpenURL { url in
                     // "فتح بواسطة IPA Strong" من الملفات أو تيليگرام
@@ -73,12 +80,14 @@ struct RootView: View {
     @ObservedObject private var inbox = Inbox.shared
     @State private var sheet: RootSheet?
     @State private var whatsNewShown = false
+    @ObservedObject private var updater = SelfUpdater.shared
+    @State private var selfUpdateShown = false
 
     /// الصفحات اللي تطلع فوق المتجر: تطبيق من إشعار، قسم الإشعارات، أو "الجديد" أول ما تفتح
     enum RootSheet: Identifiable {
-        case app(CatalogApp), inbox, whatsNew
+        case app(CatalogApp), inbox, whatsNew, selfUpdate
         var id: String {
-            switch self { case .app(let a): return "app-" + a.id; case .inbox: return "inbox"; case .whatsNew: return "new" }
+            switch self { case .app(let a): return "app-" + a.id; case .inbox: return "inbox"; case .whatsNew: return "new"; case .selfUpdate: return "self-update" }
         }
     }
 
@@ -111,6 +120,7 @@ struct RootView: View {
                     }
                 case .inbox: InboxSheet(title: "الإشعارات")
                 case .whatsNew: InboxSheet(title: "الجديد بالمتجر", onlyUnread: true)
+                case .selfUpdate: SelfUpdateSheet()
                 }
             }
             .environmentObject(model)
@@ -119,6 +129,7 @@ struct RootView: View {
         .onChange(of: router.pending) { _ in routeIfNeeded() }
         .onChange(of: model.catalog.count) { _ in routeIfNeeded() }
         .onChange(of: inbox.unread) { _ in routeIfNeeded() }
+        .onChange(of: updater.available) { _ in routeIfNeeded() }
         #if DEBUG
         .task(id: model.catalog.count) { UITestHooks.run(model) }
         #endif
@@ -153,6 +164,12 @@ extension RootView {
             case .inbox: sheet = .inbox
             }
             whatsNewShown = true
+            return
+        }
+        // تحديث للمتجر نفسه: أول شي (مرة وحدة بكل فتحة)
+        if sheet == nil, !selfUpdateShown, updater.available != nil, !updater.busy {
+            selfUpdateShown = true
+            sheet = .selfUpdate
             return
         }
         if sheet == nil, !whatsNewShown, inbox.unread > 0 {

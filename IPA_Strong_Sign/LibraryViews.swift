@@ -481,6 +481,7 @@ struct SettingsView: View {
                     Button("حذف كل تطبيقات المكتبة", role: .destructive) { confirmClear = true }
                 }
 
+                SelfUpdateSection()
                 Section("حول") {
                     Link(destination: Owner.channel) { Label("قناة المتجر على تيليجرام", systemImage: "paperplane.fill") }
                     Link(destination: Owner.telegram) { Label("المطوّر \(Owner.handle)", systemImage: "person.crop.circle") }

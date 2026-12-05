@@ -1,0 +1,4 @@
+keys/
+*.pem
+build/
+*.xcodeproj/

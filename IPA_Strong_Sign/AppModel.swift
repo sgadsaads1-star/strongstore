@@ -64,6 +64,7 @@ final class AppModel: ObservableObject {
         library = load("library.json") ?? []
         certificates = load("certificates.json") ?? []
 
+        SelfUpdater.shared.attach(self)
         transfers.onDownloaded = { [weak self] key, file in self?.finishDownload(key: key, file: file) }
         transfers.restore()
         OnDeviceSigner.removeLeftoverWorkDirs()
@@ -264,6 +265,7 @@ final class AppModel: ObservableObject {
         transfers.download(url, key: key, title: title, icon: icon)
     }
     private func finishDownload(key: String, file: URL) {
+        if key == SelfUpdater.jobKey { SelfUpdater.shared.downloaded(file); return }
         if let prep = pendingPrep.removeValue(forKey: key) { continuePrep(prep, file: file); return }
         let title = transfers.job(key)?.title ?? "التطبيق"
         // قراءة IPA ممكن تاخذ وقت لملفات كبيرة → خارج الـ main thread

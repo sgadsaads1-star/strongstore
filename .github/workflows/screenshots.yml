@@ -61,6 +61,33 @@ jobs:
           for F in dark-whatsnew dark-detail-from-notification; do echo "--- $F"; ./ocr-ui shots/$F.png | tee shots/$F.txt; done
           grep -q "الجديد" shots/dark-whatsnew.txt
           grep -qi "instagram\|رايكر\|ريكر" shots/dark-detail-from-notification.txt || grep -q "احصل" shots/dark-detail-from-notification.txt
+      - name: In-app store update (signed version.json)
+        run: |
+          set -x
+          python3 -m pip install --quiet cryptography
+          mkdir -p upd/Payload/StrongStore.app
+          python3 -c "import plistlib;plistlib.dump({'CFBundleIdentifier':'com.ipastrong.sign','CFBundleShortVersionString':'9.9.9','CFBundleVersion':'9999','MinimumOSVersion':'16.0'},open('upd/Payload/StrongStore.app/Info.plist','wb'))"
+          (cd upd && zip -qr ../fake.ipa Payload)
+          PUB=$(python3 tools/update_sign.py keygen keys | sed -n 's/^public key.*: //p')
+          mkdir -p serve
+          python3 tools/update_sign.py sign keys/update_private.pem fake.ipa https://example.com/StrongStore.ipa 9.9.9 9999 --notes "تحسينات وإصلاحات" -o serve/version.json
+          python3 tools/update_sign.py verify serve/version.json "$PUB"
+          # نسخة بتوقيع مزوّر: المتجر لازم يتجاهلها
+          python3 -c "import json,base64;e=json.load(open('serve/version.json'));p=json.loads(base64.b64decode(e['payload']));p['url']='https://evil.example/x.ipa';e['payload']=base64.b64encode(json.dumps(p).encode()).decode();json.dump(e,open('serve/forged.json','w'))"
+          (cd serve && python3 -m http.server 8099 >/dev/null 2>&1 &)
+          sleep 2
+          shot() { xcrun simctl terminate "$UDID" com.ipastrong.sign || true; xcrun simctl launch "$UDID" com.ipastrong.sign -uiTest YES "$@"; }
+          xcrun simctl ui "$UDID" appearance dark
+          shot -startTab 0 -selfUpdateURL http://127.0.0.1:8099/version.json -selfUpdateKey "$PUB"; sleep 30
+          xcrun simctl io "$UDID" screenshot shots/self-update-sheet.png
+          shot -startTab 0 -selfUpdateURL http://127.0.0.1:8099/forged.json -selfUpdateKey "$PUB"; sleep 30
+          xcrun simctl io "$UDID" screenshot shots/self-update-forged.png
+          xcrun simctl ui "$UDID" appearance light
+          ./ocr-ui shots/self-update-sheet.png | tee shots/self-update-sheet.txt
+          ./ocr-ui shots/self-update-forged.png | tee shots/self-update-forged.txt
+          grep -q "9.9.9" shots/self-update-sheet.txt
+          grep -q "تحديث" shots/self-update-sheet.txt
+          ! grep -q "9.9.9" shots/self-update-forged.txt
       - name: App Store link search
         run: |
           set -x

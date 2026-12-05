@@ -36,6 +36,7 @@ jobs:
             -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION=$((100 + ${{ github.run_number }})) \
             build | tee build.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" ; exit ${PIPESTATUS[0]}
 
       - name: Package unsigned IPA
