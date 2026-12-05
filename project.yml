@@ -1,0 +1,32 @@
+name: StrongStore
+options:
+  bundleIdPrefix: com.ipastrong
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+    STRIP_INSTALLED_PRODUCT: "YES"
+    DEPLOYMENT_POSTPROCESSING: "YES"
+targets:
+  StrongStore:
+    type: application
+    platform: iOS
+    sources: [StrongStore]
+    info:
+      path: StrongStore/Info.plist
+      properties:
+        CFBundleDisplayName: StrongStore
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        CFBundleDevelopmentRegion: ar
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipastrong.sign
