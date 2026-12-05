@@ -3,19 +3,23 @@ import Foundation
 enum InstallLinkError: Error { case invalidURL }
 
 /// Semi-local OTA: the signed IPA stays on the phone and is served from
-/// http://127.0.0.1:8080; only the manifest comes from our own HTTPS endpoint
-/// (ipastrong.pages.dev/api/genplist), which accepts loopback URLs only.
+/// http://127.0.0.1:8080; only the manifest comes from an HTTPS generator.
+/// Primary: api.palera.in/genPlist. Fallback: our own ipastrong.pages.dev/api/genplist
+/// (same parameters, accepts loopback URLs only).
 struct InstallLinks {
     static let host = "127.0.0.1"
     static let port = 8080
-    static let manifestHost = "ipastrong.pages.dev"
-    static let manifestPath = "/api/genplist"
+    enum Provider: CaseIterable {
+        case palera, ipastrong
+        var host: String { self == .palera ? "api.palera.in" : "ipastrong.pages.dev" }
+        var path: String { self == .palera ? "/genPlist" : "/api/genplist" }
+    }
 
     let packageURL: URL
     let manifestURL: URL
     let installURL: URL
 
-    init(sessionID: UUID, bundleID: String, appName: String, bundleVersion: String) throws {
+    init(sessionID: UUID, bundleID: String, appName: String, bundleVersion: String, provider: Provider = .palera) throws {
         var payload = URLComponents()
         payload.scheme = "http"
         payload.host = Self.host
@@ -25,8 +29,8 @@ struct InstallLinks {
 
         var manifest = URLComponents()
         manifest.scheme = "https"
-        manifest.host = Self.manifestHost
-        manifest.path = Self.manifestPath
+        manifest.host = provider.host
+        manifest.path = provider.path
         manifest.queryItems = [
             URLQueryItem(name: "bundleid", value: bundleID),
             URLQueryItem(name: "name", value: appName),
