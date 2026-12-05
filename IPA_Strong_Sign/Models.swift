@@ -185,8 +185,8 @@ struct CatalogApp: Identifiable, Hashable {
         let name = (a["name"] as? String) ?? "تطبيق بدون اسم"
         let bundle = str("bundleIdentifier", "bundleID", "bundleId")
         let ver = str("version").isEmpty ? "1.0" : str("version")
-        let dev = str("developerName")
-        let rawDesc = str("localizedDescription", "description", "subtitle")
+        let dev = Credits.clean(str("developerName"))
+        let rawDesc = Credits.clean(str("localizedDescription", "description", "subtitle"))
         let desc = rawDesc.isEmpty ? "تطبيق متوفر ضمن مكتبة StrongStore." : rawDesc
         let sz = (a["size"] as? NSNumber) ?? (v["size"] as? NSNumber)
         self.index = index
@@ -426,6 +426,18 @@ struct Certificate: Identifiable, Codable, Hashable {
     var isUsable: Bool { !isExpired && !isRevoked }
     var daysLeft: Int? { expires.map { max(0, Calendar.current.dateComponents([.day], from: Date(), to: $0).day ?? 0) } }
     var kind: String { allDevices ? "Enterprise" : (devices > 0 ? "Ad Hoc" : "Development") }
+}
+
+/// حقوق المتاجر الثانية (مثل "تم الرفع والنشر بواسطة كيرا بلس - @iKiraPlus"): تنشال من الوصف واسم المطوّر
+enum Credits {
+    private static let line = try! NSRegularExpression(pattern: #"(كيرا\s*بلس|@?i?kira\s*plus|ikiraplus)"#, options: [.caseInsensitive])
+    static func clean(_ text: String) -> String {
+        guard line.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else { return text }
+        let kept = text.components(separatedBy: "\n").filter { l in
+            line.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)) == nil
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 enum Format {
