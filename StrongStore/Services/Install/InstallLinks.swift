@@ -4,22 +4,18 @@ enum InstallLinkError: Error { case invalidURL }
 
 /// Semi-local OTA: the signed IPA stays on the phone and is served from
 /// http://127.0.0.1:8080; only the manifest comes from an HTTPS generator.
-/// Primary: api.palera.in/genPlist. Fallback: our own ipastrong.pages.dev/api/genplist
-/// (same parameters, accepts loopback URLs only).
+/// Generator: api.palera.in/genPlist. Nothing is hosted on the IPA Strong website.
 struct InstallLinks {
     static let host = "127.0.0.1"
     static let port = 8080
-    enum Provider: CaseIterable {
-        case palera, ipastrong
-        var host: String { self == .palera ? "api.palera.in" : "ipastrong.pages.dev" }
-        var path: String { self == .palera ? "/genPlist" : "/api/genplist" }
-    }
+    static let manifestHost = "api.palera.in"
+    static let manifestPath = "/genPlist"
 
     let packageURL: URL
     let manifestURL: URL
     let installURL: URL
 
-    init(sessionID: UUID, bundleID: String, appName: String, bundleVersion: String, provider: Provider = .palera) throws {
+    init(sessionID: UUID, bundleID: String, appName: String, bundleVersion: String) throws {
         var payload = URLComponents()
         payload.scheme = "http"
         payload.host = Self.host
@@ -29,8 +25,8 @@ struct InstallLinks {
 
         var manifest = URLComponents()
         manifest.scheme = "https"
-        manifest.host = provider.host
-        manifest.path = provider.path
+        manifest.host = Self.manifestHost
+        manifest.path = Self.manifestPath
         manifest.queryItems = [
             URLQueryItem(name: "bundleid", value: bundleID),
             URLQueryItem(name: "name", value: appName),

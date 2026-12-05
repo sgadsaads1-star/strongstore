@@ -80,9 +80,8 @@ final class InstallCoordinator: ObservableObject {
         }
         server = srv
 
-        let provider = await Self.reachableProvider()
         let l = try InstallLinks(sessionID: session, bundleID: pkg.bundleID, appName: pkg.name,
-                                 bundleVersion: pkg.version, provider: provider)
+                                 bundleVersion: pkg.version)
         guard await Self.localRouteWorks(l.packageURL) else {
             throw NSError(domain: "install", code: 2, userInfo: [NSLocalizedDescriptionKey: "السيرفر المحلي ما اشتغل."])
         }
@@ -139,20 +138,6 @@ final class InstallCoordinator: ObservableObject {
 
     private func endBackground() {
         if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask); bgTask = .invalid }
-    }
-
-    /// palera first; our own endpoint if palera is down.
-    private static func reachableProvider() async -> InstallLinks.Provider {
-        guard let probe = try? InstallLinks(sessionID: UUID(), bundleID: "com.ipastrong.probe", appName: "probe",
-                                            bundleVersion: "1", provider: .palera) else { return .ipastrong }
-        var req = URLRequest(url: probe.manifestURL, timeoutInterval: 6)
-        req.httpMethod = "GET"
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
-           (resp as? HTTPURLResponse)?.statusCode == 200,
-           String(decoding: data.prefix(200), as: UTF8.self).contains("<?xml") {
-            return .palera
-        }
-        return .ipastrong
     }
 
     private static func localRouteWorks(_ url: URL) async -> Bool {
