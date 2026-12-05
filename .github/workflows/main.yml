@@ -6,6 +6,10 @@ on:
     branches:
       - main
       - 'claude/**'
+    paths-ignore:
+      - '.github/workflows/screenshots.yml'
+      - '.github/workflows/selfupdate-test.yml'
+      - 'docs/**'
 
 permissions:
   contents: write

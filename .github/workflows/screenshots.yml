@@ -2,9 +2,6 @@ name: Simulator screenshots
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - 'claude/**'
 
 permissions:
   contents: write
@@ -64,14 +61,15 @@ jobs:
       - name: In-app store update (signed version.json)
         run: |
           set -x
-          python3 -m pip install --quiet cryptography
+          python3 -m venv .venv && .venv/bin/pip install --quiet cryptography
+          PY=.venv/bin/python
           mkdir -p upd/Payload/StrongStore.app
           python3 -c "import plistlib;plistlib.dump({'CFBundleIdentifier':'com.ipastrong.sign','CFBundleShortVersionString':'9.9.9','CFBundleVersion':'9999','MinimumOSVersion':'16.0'},open('upd/Payload/StrongStore.app/Info.plist','wb'))"
           (cd upd && zip -qr ../fake.ipa Payload)
-          PUB=$(python3 tools/update_sign.py keygen keys | sed -n 's/^public key.*: //p')
+          PUB=$($PY tools/update_sign.py keygen keys | sed -n 's/^public key.*: //p')
           mkdir -p serve
-          python3 tools/update_sign.py sign keys/update_private.pem fake.ipa https://example.com/StrongStore.ipa 9.9.9 9999 --notes "تحسينات وإصلاحات" -o serve/version.json
-          python3 tools/update_sign.py verify serve/version.json "$PUB"
+          $PY tools/update_sign.py sign keys/update_private.pem fake.ipa https://example.com/StrongStore.ipa 9.9.9 9999 --notes "تحسينات وإصلاحات" -o serve/version.json
+          $PY tools/update_sign.py verify serve/version.json "$PUB"
           # نسخة بتوقيع مزوّر: المتجر لازم يتجاهلها
           python3 -c "import json,base64;e=json.load(open('serve/version.json'));p=json.loads(base64.b64decode(e['payload']));p['url']='https://evil.example/x.ipa';e['payload']=base64.b64encode(json.dumps(p).encode()).decode();json.dump(e,open('serve/forged.json','w'))"
           (cd serve && python3 -m http.server 8099 >/dev/null 2>&1 &)
