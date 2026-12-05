@@ -11,7 +11,7 @@ packages:
     revision: c4ba9da4283031c07efa03bce42c4b8602d22e73
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
-    from: 0.9.19
+    exactVersion: 0.9.19
 settings:
   base:
     SWIFT_VERSION: "5.9"

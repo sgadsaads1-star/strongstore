@@ -14,6 +14,7 @@ final class InstallCoordinator: ObservableObject {
         case waitingForIOS
         case sending(Double)
         case handedOff
+        case signedOnly
         case failed(String)
     }
 
@@ -27,10 +28,29 @@ final class InstallCoordinator: ObservableObject {
     private var expiry: Task<Void, Never>?
 
     var isBusy: Bool {
-        switch state { case .idle, .handedOff, .failed, .readyToInstall: return false; default: return true }
+        switch state { case .idle, .handedOff, .failed, .readyToInstall, .signedOnly: return false; default: return true }
     }
 
+    /// Store "تحميل وتثبيت مباشر": download → sign → install.
     func install(title: String, url: URL, sha256: String?, size: Int?, certificates: CertificateStore) async {
+        await perform(title: title, certificates: certificates) { paths, progress in
+            try await Signer().run(downloadURL: url, expectedSHA256: sha256, expectedSize: size,
+                                   certificate: paths, progress: progress)
+        }
+    }
+
+    /// Library "توقيع": sign a local IPA with overrides; install only if asked.
+    func signLocal(title: String, ipa: URL, options: SignOptions, install: Bool,
+                   certificates: CertificateStore, onSigned: @escaping @MainActor (SignedPackage) -> Void = { _ in }) async {
+        await perform(title: title, certificates: certificates, install: install, onSigned: onSigned) { paths, progress in
+            try await Signer().runLocal(ipa: ipa, certificate: paths, options: options, progress: progress)
+        }
+    }
+
+    private func perform(title: String, certificates: CertificateStore, install: Bool = true,
+                         onSigned: @escaping @MainActor (SignedPackage) -> Void = { _ in },
+                         work: @escaping ((p12: String, provision: String, password: String),
+                                          @escaping (Signer.Stage) -> Void) async throws -> SignedPackage) async {
         guard !isBusy else { return }
         cleanup()
         currentTitle = title
@@ -39,12 +59,17 @@ final class InstallCoordinator: ObservableObject {
         beginBackground()
         do {
             let paths = try certificates.paths(for: cert)
-            let pkg = try await Signer().run(downloadURL: url, expectedSHA256: sha256, expectedSize: size,
-                                             certificate: paths) { [weak self] stage in
+            let pkg = try await work(paths) { [weak self] stage in
                 Task { @MainActor in self?.apply(stage) }
             }
             package = pkg
-            try await serve(pkg)
+            onSigned(pkg)
+            if install {
+                try await serve(pkg)
+            } else {
+                state = .signedOnly
+                endBackground()
+            }
         } catch {
             fail(error)
         }

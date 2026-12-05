@@ -12,4 +12,10 @@ enum Config {
     static let updatePublicKey = "REPLACE_WITH_PUBLIC_KEY_BASE64"
 
     static let expectedBundleID = "com.ipastrong.sign"
+
+    static let developerHandle = "@yk5y5"
+    static let telegramURL = "https://t.me/ipastrong"
+    static let developerURL = "https://t.me/yk5y5"
+    static let websiteURL = "https://ipastrong.pages.dev"
+    static let termsURL = "https://ipastrong.pages.dev/terms/"
 }

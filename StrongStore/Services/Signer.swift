@@ -3,6 +3,14 @@ import Foundation
 import ZIPFoundation
 import Zsign
 
+/// Overrides from the signing sheet. Empty string = keep the app's own value.
+struct SignOptions {
+    var bundleID = ""
+    var name = ""
+    var version = ""
+    var removeProvision = false
+}
+
 struct SignedPackage {
     let ipaURL: URL
     let bundleID: String
@@ -38,41 +46,66 @@ final class Signer {
              expectedSHA256: String?,
              expectedSize: Int?,
              certificate: (p12: String, provision: String, password: String),
+             options: SignOptions = SignOptions(),
              progress: @escaping (Stage) -> Void) async throws -> SignedPackage {
-        let work = fm.temporaryDirectory.appendingPathComponent("sign-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        let work = try Self.makeWorkDir()
         do {
             let source = work.appendingPathComponent("source.ipa")
             try await Downloader().download(downloadURL, to: source) { progress(.downloading($0)) }
-
             progress(.verifying)
             try Self.verify(source, sha256: expectedSHA256, size: expectedSize)
-
-            progress(.extracting)
-            let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
-            do { try fm.unzipItem(at: source, to: unpacked) } catch { throw SignError.notIPA }
-            try? fm.removeItem(at: source)
-            let app = try Self.findApp(in: unpacked)
-
-            progress(.signing)
-            let ok = try await Self.zsign(app: app, cert: certificate)
-            guard ok else { throw SignError.signFailed }
-
-            progress(.packaging)
-            guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist")) as? [String: Any],
-                  let bid = info["CFBundleIdentifier"] as? String else { throw SignError.noInfo }
-            let name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? app.deletingPathExtension().lastPathComponent
-            let version = (info["CFBundleVersion"] as? String) ?? (info["CFBundleShortVersionString"] as? String) ?? "1.0"
-
-            let out = work.appendingPathComponent("signed.ipa")
-            try fm.zipItem(at: unpacked.appendingPathComponent("Payload"), to: out, shouldKeepParent: true,
-                           compressionMethod: .deflate)
-            try? fm.removeItem(at: unpacked)
-            return SignedPackage(ipaURL: out, bundleID: bid, name: name, version: version, workDir: work)
+            return try await sign(source: source, in: work, certificate: certificate, options: options, progress: progress)
         } catch {
             try? fm.removeItem(at: work)
             throw error
         }
+    }
+
+    /// Sign an IPA already on the phone (library). The original file is left untouched.
+    func runLocal(ipa: URL,
+                  certificate: (p12: String, provision: String, password: String),
+                  options: SignOptions,
+                  progress: @escaping (Stage) -> Void) async throws -> SignedPackage {
+        let work = try Self.makeWorkDir()
+        do {
+            return try await sign(source: ipa, in: work, certificate: certificate, options: options, progress: progress)
+        } catch {
+            try? fm.removeItem(at: work)
+            throw error
+        }
+    }
+
+    private func sign(source: URL, in work: URL,
+                      certificate: (p12: String, provision: String, password: String),
+                      options: SignOptions,
+                      progress: @escaping (Stage) -> Void) async throws -> SignedPackage {
+        progress(.extracting)
+        let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
+        do { try fm.unzipItem(at: source, to: unpacked) } catch { throw SignError.notIPA }
+        if source.deletingLastPathComponent() == work { try? fm.removeItem(at: source) }
+        let app = try Self.findApp(in: unpacked)
+
+        progress(.signing)
+        let ok = await Self.zsign(app: app, cert: certificate, options: options)
+        guard ok else { throw SignError.signFailed }
+
+        progress(.packaging)
+        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist")) as? [String: Any],
+              let bid = info["CFBundleIdentifier"] as? String else { throw SignError.noInfo }
+        let name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? app.deletingPathExtension().lastPathComponent
+        let version = (info["CFBundleVersion"] as? String) ?? (info["CFBundleShortVersionString"] as? String) ?? "1.0"
+
+        let out = work.appendingPathComponent("signed.ipa")
+        try fm.zipItem(at: unpacked.appendingPathComponent("Payload"), to: out, shouldKeepParent: true,
+                       compressionMethod: .deflate)
+        try? fm.removeItem(at: unpacked)
+        return SignedPackage(ipaURL: out, bundleID: bid, name: name, version: version, workDir: work)
+    }
+
+    private static func makeWorkDir() throws -> URL {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("sign-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        return work
     }
 
     static func verify(_ file: URL, sha256: String?, size: Int?) throws {
@@ -98,12 +131,15 @@ final class Signer {
         return app
     }
 
-    private static func zsign(app: URL, cert: (p12: String, provision: String, password: String)) async throws -> Bool {
+    private static func zsign(app: URL, cert: (p12: String, provision: String, password: String), options: SignOptions) async -> Bool {
         // zsign runs synchronously; the completion block must be non-nil (it is always called).
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let ok = Zsign.sign(appPath: app.path, provisionPath: cert.provision, p12Path: cert.p12,
-                                    p12Password: cert.password, removeProvision: false) { _ in }
+                                    p12Password: cert.password,
+                                    customIdentifier: options.bundleID, customName: options.name,
+                                    customVersion: options.version,
+                                    removeProvision: options.removeProvision) { _ in }
                 cont.resume(returning: ok)
             }
         }

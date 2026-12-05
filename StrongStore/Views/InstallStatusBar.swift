@@ -40,6 +40,7 @@ struct InstallStatusBar: View {
         case .waitingForIOS: return "بانتظار iOS… وافق على رسالة التثبيت."
         case .sending: return "جاري إرسال التطبيق لـ iOS، لا تطلع من StrongStore."
         case .handedOff: return "تم تسليم التطبيق لـ iOS. تحقق من الشاشة الرئيسية."
+        case .signedOnly: return "تم التوقيع، وانحفظت النسخة الموقّعة بالمكتبة."
         case .failed(let m): return m
         }
     }
