@@ -47,12 +47,12 @@ jobs:
           # نسخة بتوقيع مزوّر: المتجر لازم يتجاهلها
           python3 -c "import json,base64;e=json.load(open('serve/version.json'));p=json.loads(base64.b64decode(e['payload']));p['url']='https://evil.example/x.ipa';e['payload']=base64.b64encode(json.dumps(p).encode()).decode();json.dump(e,open('serve/forged.json','w'))"
           (cd serve && python3 -m http.server 8099 >/dev/null 2>&1 &)
-          sleep 2
+          for i in $(seq 1 20); do curl -fsS -o /dev/null http://127.0.0.1:8099/version.json && break; sleep 1; done
           shot() { xcrun simctl terminate "$UDID" com.ipastrong.sign || true; n=$((n+1)); xcrun simctl launch --stdout="$PWD/shots/app$n.log" --stderr="$PWD/shots/app$n.err" "$UDID" com.ipastrong.sign -uiTest YES "$@"; }; n=0
           xcrun simctl ui "$UDID" appearance dark
-          shot -startTab 0 -selfUpdateURL http://127.0.0.1:8099/version.json -selfUpdateKey "$PUB"; sleep 30
+          shot -startTab 0 -selfUpdateURL http://127.0.0.1:8099/version.json -selfUpdateKey "$PUB"; sleep 45
           xcrun simctl io "$UDID" screenshot shots/self-update-sheet.png
-          shot -startTab 0 -selfUpdateURL http://127.0.0.1:8099/forged.json -selfUpdateKey "$PUB"; sleep 30
+          shot -startTab 0 -selfUpdateURL http://127.0.0.1:8099/forged.json -selfUpdateKey "$PUB"; sleep 45
           xcrun simctl io "$UDID" screenshot shots/self-update-forged.png
           xcrun simctl ui "$UDID" appearance light
           cat shots/app*.log shots/app*.err 2>/dev/null | grep -a selfupdate || true

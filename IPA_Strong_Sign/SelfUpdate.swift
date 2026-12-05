@@ -121,7 +121,13 @@ final class SelfUpdater: ObservableObject {
             var req = URLRequest(url: SelfUpdateConfig.feedURL)
             req.cachePolicy = .reloadIgnoringLocalCacheData
             req.timeoutInterval = 20
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            // محاولة ثانية إذا النت تأخر بأول طلب
+            let (data, resp): (Data, URLResponse)
+            do { (data, resp) = try await URLSession.shared.data(for: req) }
+            catch is URLError {
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                (data, resp) = try await URLSession.shared.data(for: req)
+            }
             guard (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { throw AppError.message("ما وصل ملف التحديث") }
             let info = try SelfUpdateVerifier.verify(data, publicKey: SelfUpdateConfig.key)
             let supported = info.minIOS.map { UIDevice.current.systemVersion.compare($0, options: .numeric) != .orderedAscending } ?? true
