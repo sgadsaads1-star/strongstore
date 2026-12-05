@@ -4,7 +4,8 @@ import SwiftUI
 /// "اختر طريقة التثبيت" dialog behind every احصل button.
 @MainActor
 final class StoreNavigation: ObservableObject {
-    @Published var selectedTab = 0
+    /// `-startTab N` launch argument (used by the simulator screenshot job).
+    @Published var selectedTab = UserDefaults.standard.integer(forKey: "startTab")
     @Published var openApp: AppEntry?
     @Published var showSettings = false
     @Published var getTarget: AppEntry?
