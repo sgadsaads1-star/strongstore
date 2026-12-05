@@ -3,6 +3,15 @@ options:
   bundleIdPrefix: com.ipastrong
   deploymentTarget:
     iOS: "15.0"
+packages:
+  # zsign signing engine (MIT). Pinned by commit: the package uses unsafeFlags,
+  # which SwiftPM only allows for revision/branch dependencies.
+  Zsign:
+    url: https://github.com/khcrysalis/zsign-package
+    revision: c4ba9da4283031c07efa03bce42c4b8602d22e73
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: 0.9.19
 settings:
   base:
     SWIFT_VERSION: "5.9"
@@ -17,6 +26,10 @@ targets:
     type: application
     platform: iOS
     sources: [StrongStore]
+    dependencies:
+      - package: Zsign
+        product: Zsign
+      - package: ZIPFoundation
     info:
       path: StrongStore/Info.plist
       properties:
@@ -25,8 +38,12 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         CFBundleDevelopmentRegion: ar
+        UIRequiredDeviceCapabilities: [arm64]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+          # Only to health-check our own loopback server; nothing else is plain HTTP.
+          NSAllowsLocalNetworking: true
+        LSSupportsOpeningDocumentsInPlace: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ipastrong.sign
