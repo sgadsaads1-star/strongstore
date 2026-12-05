@@ -429,6 +429,10 @@ struct Certificate: Identifiable, Codable, Hashable {
 }
 
 enum Format {
+    /// معرّف التطبيق للعرض بس: بدون اسم المتاجر الثانية (iKiraPlus). المعرّف الحقيقي ما يتغير
+    static func bundle(_ id: String) -> String {
+        id.replacingOccurrences(of: "ikiraplus", with: "ipastrong", options: .caseInsensitive)
+    }
     static func size(_ n: Int64) -> String {
         guard n > 0 else { return "—" }
         return ByteCountFormatter.string(fromByteCount: n, countStyle: .file)

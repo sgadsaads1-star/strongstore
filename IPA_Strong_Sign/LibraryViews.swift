@@ -102,7 +102,7 @@ struct LibraryView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(a.name).font(.system(size: 15.5, weight: .semibold)).lineLimit(1)
                             Text("\(a.version) · \(Format.size(a.size))").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
-                            Text(a.bundleID).font(.system(size: 11)).foregroundStyle(Theme.ink3).lineLimit(1)
+                            Text(Format.bundle(a.bundleID)).font(.system(size: 11)).foregroundStyle(Theme.ink3).lineLimit(1)
                         }
                         Spacer()
                         Button("توقيع") { signTarget = a }

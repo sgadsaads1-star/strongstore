@@ -472,7 +472,7 @@ struct AppDetailView: View {
                     info("الحجم", Format.size(app.size))
                     info("القسم", app.category.title)
                     info("الإصدار", app.version)
-                    info("Bundle ID", app.bundleID.isEmpty ? "—" : app.bundleID)
+                    info("Bundle ID", app.bundleID.isEmpty ? "—" : Format.bundle(app.bundleID))
                     info("آخر تحديث", Format.date(app.date))
                 }
                 .padding(.horizontal, 20)
