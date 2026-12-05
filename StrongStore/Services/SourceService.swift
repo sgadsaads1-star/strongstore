@@ -16,20 +16,56 @@ final class SourceService: ObservableObject {
     func load() async {
         loading = true
         defer { loading = false }
+        // Main source is required; extra sources are best-effort and never block the store.
+        async let main = Self.fetch(Config.sourceURL)
+        async let extras = Self.fetchAll(Config.extraSources)
         do {
-            var req = URLRequest(url: Config.sourceURL)
-            req.cachePolicy = .reloadRevalidatingCacheData
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let list: [AppEntry] = try await Task.detached(priority: .userInitiated) {
-                try JSONDecoder().decode(Source.self, from: data).apps.filter { !$0.name.isEmpty }
-            }.value
+            let ours = try await main
+            let more = await extras
+            let list = await Task.detached(priority: .userInitiated) { Self.merge(ours, more) }.value
             apply(list)
             error = nil
             lastUpdated = Date()
         } catch {
             if apps.isEmpty { self.error = "تعذّر تحميل المصدر. تحقّق من الاتصال وأعد المحاولة." }
         }
+    }
+
+    private static func fetch(_ url: URL) async throws -> [AppEntry] {
+        var req = URLRequest(url: url, timeoutInterval: 40)
+        req.cachePolicy = .reloadRevalidatingCacheData
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(Source.self, from: data).apps.filter { !$0.name.isEmpty }
+        }.value
+    }
+
+    private static func fetchAll(_ urls: [URL]) async -> [[AppEntry]] {
+        await withTaskGroup(of: [AppEntry].self) { group in
+            for u in urls { group.addTask { (try? await fetch(u)) ?? [] } }
+            var out: [[AppEntry]] = []
+            for await list in group { out.append(list) }
+            return out
+        }
+    }
+
+    /// Our entries win; an extra entry is skipped when its download link or
+    /// bundle+version is already in the store.
+    nonisolated static func merge(_ ours: [AppEntry], _ extras: [[AppEntry]]) -> [AppEntry] {
+        var result = ours
+        var urls = Set(ours.compactMap { $0.latest?.downloadURL })
+        var keys = Set(ours.map { $0.bundleIdentifier.lowercased() + "|" + ($0.latest?.version ?? "") })
+        for list in extras {
+            for a in list {
+                let url = a.latest?.downloadURL ?? ""
+                let key = a.bundleIdentifier.lowercased() + "|" + (a.latest?.version ?? "")
+                guard !url.isEmpty, !urls.contains(url), !keys.contains(key) else { continue }
+                urls.insert(url); keys.insert(key)
+                result.append(a)
+            }
+        }
+        return result
     }
 
     private func apply(_ list: [AppEntry]) {
