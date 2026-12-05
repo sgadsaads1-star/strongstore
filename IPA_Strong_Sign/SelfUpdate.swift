@@ -15,10 +15,10 @@ import SwiftUI
 // بدون التوقيع: أي واحد يسيطر على الموقع يكدر يدز "تحديث" لكل المستخدمين — فالتوقيع ضروري.
 
 enum SelfUpdateConfig {
-    static let url = URL(string: "https://ipastrong.pages.dev/strongstore/version.json")!
+    static let url = URL(string: "https://strongstore-update.pages.dev/version.json")!
     /// المفتاح العام (32 بايت base64) من: python3 tools/update_sign.py keygen <مجلد>
     /// المفتاح الخاص يبقى عند المالك بس. لحد ما يتبدل هذا، المتجر ما يعرض أي تحديث.
-    static let publicKey = "REPLACE_WITH_PUBLIC_KEY_BASE64"
+    static let publicKey = "sbFyEL2wCrvfABHpy9iAfvmNUzAI1tEvq7huZbARgsw="
     /// معرّف ملف IPA المرفوع (المتجر نفسه ممكن يكون مثبت بمعرّف ثاني إذا بوت الشهادات غيّره)
     static let expectedBundleID = "com.ipastrong.sign"
 

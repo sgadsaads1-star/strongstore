@@ -66,3 +66,26 @@ jobs:
             --title "StrongStore ${{ github.run_number }}" \
             --notes "نسخة غير موقّعة. وقّعها بـ ESign أو KSign أو أي أداة توقيع بشهادتك، أو ثبّتها عبر TrollStore." \
             --latest
+
+      # تحديث المتجر من داخله: يوقّع version.json وينشره ويا IPA على strongstore-update.pages.dev
+      - name: Publish in-app update (signed version.json)
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$UPDATE_KEY" ] || [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::secrets missing — in-app update not published"; exit 0
+          fi
+          B=$((100 + ${{ github.run_number }}))
+          V=$(plutil -extract CFBundleShortVersionString raw Payload/*.app/Info.plist)
+          python3 -m venv .venv && .venv/bin/pip install --quiet cryptography
+          K="$RUNNER_TEMP/update.pem"; (umask 077; printf '%s\n' "$UPDATE_KEY" > "$K")
+          mkdir -p upd && cp StrongStore.ipa "upd/StrongStore-$B.ipa"
+          .venv/bin/python tools/update_sign.py sign "$K" "upd/StrongStore-$B.ipa" \
+            "https://strongstore-update.pages.dev/StrongStore-$B.ipa" "$V" "$B" \
+            --notes "تحسينات وإصلاحات" -o upd/version.json
+          rm -f "$K"
+          printf '/version.json\n  Cache-Control: no-cache\n' > upd/_headers
+          npx -y wrangler@3 pages project create strongstore-update --production-branch=main || true
+          npx -y wrangler@3 pages deploy upd --project-name=strongstore-update --branch=main --commit-dirty=true
