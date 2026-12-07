@@ -486,14 +486,37 @@ final class AppModel: ObservableObject {
     }
 
     private var checkingCert: Set<String> = []
+    private var ocspTasks: [UUID: Task<Void, Never>] = [:]
+
+    private func ocspTask(_ c: Certificate) -> Task<Void, Never> {
+        if let t = ocspTasks[c.id] { return t }
+        let t = Task { await checkCertificate(c); ocspTasks[c.id] = nil }
+        ocspTasks[c.id] = t
+        return t
+    }
+
+    /// يرجّع true أول مرة بس (لاستئناف continuation مرة وحدة)
+    private final class Once: @unchecked Sendable {
+        private var done = false
+        private let lock = NSLock()
+        func fire() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+    }
 
     /// فحص الشهادة قبل التحميل: منتهية؟ ملغاة من Apple؟ يرجّع سبب المشكلة أو nil
     func preflight(_ c: Certificate, bundleID: String) async -> String? {
         if c.isExpired {
             return "الشهادة «\(c.name)» منتهية. ضيف شهادة جديدة من المكتبة ← الشهادات."
         }
-        // OCSP: إذا آخر فحص قبل أكثر من 6 ساعات نعيده (إذا النت ما جاوب نكمل عادي)
-        if c.checkedAt.map({ Date().timeIntervalSince($0) > 6 * 3600 }) ?? true { await checkCertificate(c) }
+        // OCSP: إذا آخر فحص قبل أكثر من 6 ساعات نعيده. ننتظر 5 ثواني بالكثير (سيرفر Apple ممكن يتأخر)،
+        // وإذا ما جاوب نكمل التنزيل عادي والفحص يكمل بالخلفية. عدة تنزيلات بنفس الوقت = فحص واحد مشترك
+        if c.checkedAt.map({ Date().timeIntervalSince($0) > 6 * 3600 }) ?? true {
+            let check = ocspTask(c)
+            let once = Once()
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                Task { @MainActor in await check.value; if once.fire() { cont.resume() } }
+                Task { @MainActor in try? await Task.sleep(nanoseconds: 5_000_000_000); if once.fire() { cont.resume() } }
+            }
+        }
         let cur = certificates.first { $0.id == c.id } ?? c
         if cur.isRevoked {
             return "الشهادة «\(c.name)» ملغاة من Apple، التثبيت راح يفشل. بدّلها من المكتبة ← الشهادات."
