@@ -487,7 +487,7 @@ final class AppModel: ObservableObject {
 
     private var checkingCert: Set<String> = []
 
-    /// فحص الشهادة قبل التحميل: منتهية؟ ملغاة من Apple؟ تدعم معرّف التطبيق؟ يرجّع سبب المشكلة أو nil
+    /// فحص الشهادة قبل التحميل: منتهية؟ ملغاة من Apple؟ يرجّع سبب المشكلة أو nil
     func preflight(_ c: Certificate, bundleID: String) async -> String? {
         if c.isExpired {
             return "الشهادة «\(c.name)» منتهية. ضيف شهادة جديدة من المكتبة ← الشهادات."
@@ -497,12 +497,6 @@ final class AppModel: ObservableObject {
         let cur = certificates.first { $0.id == c.id } ?? c
         if cur.isRevoked {
             return "الشهادة «\(c.name)» ملغاة من Apple، التثبيت راح يفشل. بدّلها من المكتبة ← الشهادات."
-        }
-        if let data = try? Data(contentsOf: certFiles(c).1), let appID = ProvisionParser.applicationIdentifier(data) {
-            let allowed = appID.split(separator: ".", maxSplits: 1).last.map(String.init) ?? ""
-            if !allowed.hasSuffix("*"), !bundleID.isEmpty, allowed != bundleID {
-                return "الشهادة «\(c.name)» مخصّصة لتطبيق واحد (\(allowed)) وما تدعم هذا التطبيق."
-            }
         }
         return nil
     }
