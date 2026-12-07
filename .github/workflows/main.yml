@@ -8,6 +8,10 @@ on:
         type: choice
         options: [beta, release]
         default: beta
+      notes:
+        description: 'شنو الجديد (يبين للمستخدمين بنافذة التحديث)'
+        type: string
+        default: 'تحسينات وإصلاحات'
   push:
     branches:
       - main
@@ -92,6 +96,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'release' }}
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          NOTES: ${{ inputs.notes }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
@@ -105,7 +110,7 @@ jobs:
           mkdir -p upd && cp StrongStore.ipa "upd/StrongStore-$B.ipa"
           .venv/bin/python tools/update_sign.py sign "$K" "upd/StrongStore-$B.ipa" \
             "https://strongstore-update.pages.dev/StrongStore-$B.ipa" "$V" "$B" \
-            --notes "تحسينات وإصلاحات" -o upd/version.json
+            --notes "${NOTES:-تحسينات وإصلاحات}" -o upd/version.json
           rm -f "$K"
           printf '/version.json\n  Cache-Control: no-cache\n' > upd/_headers
           npx -y wrangler@3 pages project create strongstore-update --production-branch=main || true
