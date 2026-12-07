@@ -44,6 +44,7 @@ struct TodayView: View {
                     CatalogGate {
                         let sh = model.shelves
                         LazyVStack(spacing: 30) {
+                            UpdatesShelf()
                             if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
                             ListCard(title: "أحدث التحديثات", subtitle: "أُضيفت مؤخرًا", apps: sh.recentAll, all: sh.recentApps + sh.recentGames)
                             if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games).id("story2") }

@@ -46,6 +46,7 @@ struct IPAStrongApp: App {
                     // فحص تحديث المتجر ما ينتظر تحميل الكتالوج
                     Task { await SelfUpdater.shared.check() }
                     await model.loadCachedCatalog(); await model.refresh()
+                    InstalledRegistry.shared.pruneRemoved()
                 }
                 .onChange(of: phase) { p in
                     if p == .background { UpdateWatcher.schedule() }
@@ -82,6 +83,7 @@ struct RootView: View {
     @State private var sheet: RootSheet?
     @State private var whatsNewShown = false
     @ObservedObject private var updater = SelfUpdater.shared
+    @ObservedObject private var registry = InstalledRegistry.shared
     @State private var selfUpdateShown = false
 
     /// الصفحات اللي تطلع فوق المتجر: تطبيق من إشعار، قسم الإشعارات، أو "الجديد" أول ما تفتح
@@ -95,6 +97,7 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             TodayView().tabItem { Label("اليوم", systemImage: "doc.text.image") }.tag(0)
+                .badge(registry.updates(in: model.catalog).count)
             BrowseView(games: true).tabItem { Label("الألعاب", systemImage: "gamecontroller") }.tag(1)
             BrowseView(games: false).tabItem { Label("التطبيقات", systemImage: "square.stack.3d.up") }.tag(2)
             LibraryView().tabItem { Label("المكتبة", systemImage: "signature") }.tag(3)

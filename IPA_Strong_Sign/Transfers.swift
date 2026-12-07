@@ -232,6 +232,7 @@ final class TransferCenter: NSObject, ObservableObject {
     /// تنزيل خلص (عادي أو متوازي): يتسلّمه AppModel، أو ينحفظ لحد ما ينفتح التطبيق
     func deliverDownload(key: String, title: String, file: URL) {
         Notifier.post(title: title, body: "اكتمل التنزيل")
+        if key.hasSuffix("-dl") { ActivityLog.shared.record(.downloaded, key: key, title: title, icon: job(key)?.iconURL) }
         if let h = onDownloaded { h(key, file) }
         else { savePending(Finished(key: key, path: file.path, title: title)) }
     }
@@ -250,10 +251,16 @@ final class TransferCenter: NSObject, ObservableObject {
     func clearFinished() { jobs.removeAll { !$0.isRunning } }
 
     func update(_ key: String, _ f: (inout Job) -> Void) {
-        if let i = jobs.firstIndex(where: { $0.id == key }) { f(&jobs[i]) }
+        if let i = jobs.firstIndex(where: { $0.id == key }) {
+            let old = jobs[i].stage
+            f(&jobs[i])
+            ActivityLog.shared.stageChanged(from: old, to: jobs[i])
+        }
     }
     func upsert(_ j: Job) {
+        let old = job(j.id)?.stage
         if let i = jobs.firstIndex(where: { $0.id == j.id }) { jobs[i] = j } else { jobs.insert(j, at: 0) }
+        ActivityLog.shared.stageChanged(from: old, to: j)
     }
 
     // MARK: أدوات
@@ -302,6 +309,7 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let meta = Self.meta(downloadTask) else { return }
+        if meta.part == nil { lock.lock(); singleRetries[meta.key] = nil; lock.unlock() }
         if let part = meta.part {
             ParallelDownloads.shared.backgroundPartFinished(key: meta.key, part: part, file: location, response: downloadTask.response)
             return
@@ -350,6 +358,8 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
         }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
+            // النت انقطع: نكمل من نفس النقطة (resume data) بعد شوي، بدل ما يرجع التنزيل من الصفر
+            if meta.kind == .download, retrySingle(meta, task: task, session: session, error: error as NSError) { return }
             let msg = (error as NSError).code == NSURLErrorTimedOut ? "انتهت مهلة الاتصال. أعد المحاولة." : "فشل الاتصال: \(error.localizedDescription)"
             DispatchQueue.main.async {
                 self.update(meta.key) { $0.stage = .failed(msg) }
@@ -363,6 +373,43 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
                 if let h = self.onSignResponse { h(meta.key, data, status) } else { self.pendingSigns.append((meta.key, data, status)) }
             }
         }
+    }
+
+    /// محاولات الاستئناف لكل تنزيل باتصال واحد
+    private var singleRetries: [String: Int] = [:]
+
+    private static let transientCodes: Set<Int> = [
+        NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+        NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
+        NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff, NSURLErrorCallIsActive,
+        NSURLErrorBackgroundSessionWasDisconnected,
+    ]
+
+    /// يرجّع true إذا انجدولت محاولة ثانية
+    private func retrySingle(_ meta: TaskMeta, task: URLSessionTask, session: URLSession, error: NSError) -> Bool {
+        guard error.domain == NSURLErrorDomain, Self.transientCodes.contains(error.code),
+              let url = task.originalRequest?.url else { return false }
+        let gentle = DownloadPolicy.isGentle(url)
+        lock.lock()
+        let n = (singleRetries[meta.key] ?? 0) + 1
+        singleRetries[meta.key] = n
+        lock.unlock()
+        let maxN = gentle ? DownloadPolicy.gentleRetries : 8
+        guard n <= maxN else {
+            lock.lock(); singleRetries[meta.key] = nil; lock.unlock()
+            return false
+        }
+        // بدون نت أصلاً: ننتظر أطول. سيرفرات iKiraPlus: انتظار متزايد مع عشوائية
+        let delay = gentle ? DownloadPolicy.backoff(n) : min(30, pow(2, Double(n)))
+        let resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.job(meta.key) != nil else { return }   // المستخدم لغى التنزيل
+            let t = resumeData.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: url)
+            t.taskDescription = Self.encode(meta)
+            t.priority = URLSessionTask.highPriority
+            t.resume()
+        }
+        return true
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

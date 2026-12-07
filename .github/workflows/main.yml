@@ -2,6 +2,12 @@ name: Build StrongStore
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'beta = رابط تجربة للمالك بس · release = تحديث لكل المستخدمين'
+        type: choice
+        options: [beta, release]
+        default: beta
   push:
     branches:
       - main
@@ -67,8 +73,23 @@ jobs:
             --notes "نسخة غير موقّعة. وقّعها بـ ESign أو KSign أو أي أداة توقيع بشهادتك، أو ثبّتها عبر TrollStore." \
             --latest
 
-      # تحديث المتجر من داخله: يوقّع version.json وينشره ويا IPA على strongstore-update.pages.dev
+      # نسخة تجريبية: IPA على strongstore-beta.pages.dev بس — المستخدمين ما يوصلهم شي
+      - name: Publish beta (owner test link)
+        if: ${{ github.event_name == 'push' || inputs.channel != 'release' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          B=$((100 + ${{ github.run_number }}))
+          mkdir -p beta && cp StrongStore.ipa "beta/StrongStore-beta-$B.ipa" && cp StrongStore.ipa beta/StrongStore-beta.ipa
+          echo "{\"build\": $B, \"commit\": \"${{ github.sha }}\"}" > beta/latest.json
+          npx -y wrangler@3 pages project create strongstore-beta --production-branch=main || true
+          npx -y wrangler@3 pages deploy beta --project-name=strongstore-beta --branch=main --commit-dirty=true
+          echo "::notice::beta → https://strongstore-beta.pages.dev/StrongStore-beta-$B.ipa"
+
+      # تحديث المتجر من داخله (للكل): بس لما المالك يختار release
       - name: Publish in-app update (signed version.json)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'release' }}
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

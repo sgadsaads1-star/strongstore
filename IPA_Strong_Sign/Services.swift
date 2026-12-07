@@ -108,6 +108,14 @@ enum CertPairing {
 }
 
 enum ProvisionParser {
+    /// المعرّف اللي يسمح بيه البروفايل كامل: "TEAM.*" (أي تطبيق) أو "TEAM.com.app" (تطبيق واحد)
+    static func applicationIdentifier(_ data: Data) -> String? {
+        guard let start = data.range(of: Data("<?xml".utf8)), let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+              let dict = try? PropertyListSerialization.propertyList(from: data.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any],
+              let ent = dict["Entitlements"] as? [String: Any] else { return nil }
+        return ent["application-identifier"] as? String
+    }
+
     static func parse(_ data: Data) throws -> ProvisionInfo {
         guard let start = data.range(of: Data("<?xml".utf8)), let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex) else {
             throw AppError.message("ملف mobileprovision غير صالح.")

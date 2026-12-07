@@ -465,6 +465,50 @@ final class AppModel: ObservableObject {
     func sign(key: String, title: String, icon: URL?, source: SignSource, bundleID: String, version: String,
               cert: Certificate, options: SignOptions = SignOptions(), clones: Int = 0, localID: UUID? = nil, install: Bool? = nil) {
         guard !bundleID.isEmpty || !options.bundleID.isEmpty else { flash("معرّف الحزمة غير متوفر لهذا التطبيق"); return }
+        guard !transfers.isRunning(key), !checkingCert.contains(key) else { return }
+        // نفحص الشهادة قبل التنزيل: ما نخلي المستخدم ينزّل مئات الميغات وبالأخير التثبيت يفشل
+        checkingCert.insert(key)
+        transfers.upsert(Job(id: key, kind: .sign, title: title, iconURL: icon, stage: .waiting))
+        Task {
+            let problem = await preflight(cert, bundleID: options.bundleID.isEmpty ? bundleID : options.bundleID)
+            checkingCert.remove(key)
+            // المستخدم وقّف العملية خلال الفحص
+            guard transfers.job(key)?.stage == .waiting else { return }
+            if let problem {
+                transfers.update(key) { $0.stage = .failed(problem) }
+                flash(problem)
+                return
+            }
+            transfers.dismiss(key)   // مهمة "الفحص" تنشال، والتنزيل يبدي بنفس المفتاح
+            startSign(key: key, title: title, icon: icon, source: source, bundleID: bundleID, version: version,
+                      cert: certificates.first { $0.id == cert.id } ?? cert, options: options, clones: clones, localID: localID, install: install)
+        }
+    }
+
+    private var checkingCert: Set<String> = []
+
+    /// فحص الشهادة قبل التحميل: منتهية؟ ملغاة من Apple؟ تدعم معرّف التطبيق؟ يرجّع سبب المشكلة أو nil
+    func preflight(_ c: Certificate, bundleID: String) async -> String? {
+        if c.isExpired {
+            return "الشهادة «\(c.name)» منتهية. ضيف شهادة جديدة من المكتبة ← الشهادات."
+        }
+        // OCSP: إذا آخر فحص قبل أكثر من 6 ساعات نعيده (إذا النت ما جاوب نكمل عادي)
+        if c.checkedAt.map({ Date().timeIntervalSince($0) > 6 * 3600 }) ?? true { await checkCertificate(c) }
+        let cur = certificates.first { $0.id == c.id } ?? c
+        if cur.isRevoked {
+            return "الشهادة «\(c.name)» ملغاة من Apple، التثبيت راح يفشل. بدّلها من المكتبة ← الشهادات."
+        }
+        if let data = try? Data(contentsOf: certFiles(c).1), let appID = ProvisionParser.applicationIdentifier(data) {
+            let allowed = appID.split(separator: ".", maxSplits: 1).last.map(String.init) ?? ""
+            if !allowed.hasSuffix("*"), !bundleID.isEmpty, allowed != bundleID {
+                return "الشهادة «\(c.name)» مخصّصة لتطبيق واحد (\(allowed)) وما تدعم هذا التطبيق."
+            }
+        }
+        return nil
+    }
+
+    private func startSign(key: String, title: String, icon: URL?, source: SignSource, bundleID: String, version: String,
+                           cert: Certificate, options: SignOptions, clones: Int, localID: UUID?, install: Bool?) {
         let doInstall = install ?? autoInstall
         UpdateWatcher.remember(bundleID: bundleID)
         var options = options
@@ -481,12 +525,13 @@ final class AppModel: ObservableObject {
             if n != clones { o.deleteAfter = false }
             variants.append(Variant(key: n == 0 ? key : key + "#\(n)", title: o.name.isEmpty ? title : o.name, options: o))
         }
-        variants.removeAll { transfers.isRunning($0.key) }
+        variants.removeAll { $0.key != key && transfers.isRunning($0.key) }
         guard !variants.isEmpty else { return }
         if variants.contains(where: { $0.options.injections.contains { $0.pathExtension.lowercased() != "dylib" } }) {
             flash("حقن ملفات deb غير مدعوم بالتوقيع على الجهاز. استخدم ملف dylib."); return
         }
         for v in variants { InstallCenter.shared.cancel(v.key) }
+        if doInstall { InstalledRegistry.shared.begin(key: variants[0].key, bundleID: bundleID, name: title, version: version, icon: icon) }
 
         switch source {
         case .local(let file):
@@ -544,6 +589,7 @@ final class AppModel: ObservableObject {
                     finishSign(v, signed: signed, localID: localID, install: install)
                 } catch {
                     pendingSigns.removeAll { $0.variant.key == v.key }
+                    InstalledRegistry.shared.cancelled(key: v.key)
                     failedTitles[v.key] = error.localizedDescription
                     transfers.update(v.key) { $0.stage = .failed(error.localizedDescription) }
                     Notifier.post(title: v.title, body: error.localizedDescription)
@@ -593,6 +639,7 @@ final class AppModel: ObservableObject {
                                                            rmProvision: v.options.rmProvision, adhoc: v.options.adhoc))
             }
             InstallCenter.shared.installOrNotify(key: v.key, title: v.title, signedIPA: signed)
+            InstalledRegistry.shared.installed(key: v.key, installedID: v.options.bundleID)
         }
         signingCert[v.key] = nil
     }

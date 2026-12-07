@@ -158,6 +158,7 @@ struct JobsList: View {
             }
             .padding(.horizontal, 20)
         }
+        ActivityLogList()
     }
 }
 

@@ -55,9 +55,27 @@ struct GetButton: View {
     @State private var menu = false
     @State private var advanced = false
     @State private var addCert = false
+    @ObservedObject private var registry = InstalledRegistry.shared
+
+    /// تحديث تطبيق مثبّت: نفس المعرّف اللي انثبّت بيه، حتى يستبدل النسخة القديمة بدل ما يضيف وحدة جديدة
+    private func update(_ e: InstalledRegistry.Entry) {
+        guard let c = model.defaultCertificate else { addCert = true; return }
+        var o = SignDefaults.current
+        if e.installedID != app.bundleID { o.bundleID = e.installedID }
+        model.signCatalog(app, cert: c, options: o)
+    }
 
     var body: some View {
         let job = transfers.job(app.id) ?? transfers.job(app.id + "-dl")
+        let status = registry.status(of: app)
+        let label: String = {
+            if job?.signedFile != nil { return "تثبيت" }
+            switch status {
+            case .update: return "تحديث"
+            case .installed: return "مثبّت"
+            case .none: return "احصل"
+            }
+        }()
         Group {
             if let job, job.isRunning {
                 Button { transfers.cancel(job.id) } label: {
@@ -72,7 +90,7 @@ struct GetButton: View {
                     else if model.defaultCertificate == nil { addCert = true }
                     else { menu = true }
                 } label: {
-                    Text(job?.signedFile != nil ? "تثبيت" : "احصل")
+                    Text(label)
                         .font(.system(size: big ? 16 : 14, weight: .bold, design: .rounded))
                         .foregroundStyle(big || onMedia ? .white : Theme.accent)
                         .frame(minWidth: big ? 120 : 76, minHeight: big ? 36 : 30)
@@ -82,8 +100,16 @@ struct GetButton: View {
                 .buttonStyle(.plain)
             }
         }
-        .confirmationDialog("اختر طريقة التثبيت", isPresented: $menu, titleVisibility: .visible) {
-            Button("تحميل وتثبيت مباشر") { if let c = model.defaultCertificate { model.signCatalog(app, cert: c, options: SignDefaults.current) } }
+        .confirmationDialog({
+            switch status {
+            case .update(let from): return "تحديث من \(from) إلى \(app.version)"
+            case .installed: return "مثبّت عندك (\(app.version))"
+            case .none: return "اختر طريقة التثبيت"
+            }
+        }(), isPresented: $menu, titleVisibility: .visible) {
+            if case .update = status, let e = registry.entry(for: app) { Button("تحديث") { update(e) } }
+            if case .installed = status, let e = registry.entry(for: app) { Button("إعادة التثبيت") { update(e) } }
+            Button(status.isNone ? "تحميل وتثبيت مباشر" : "تثبيت كنسخة جديدة") { if let c = model.defaultCertificate { model.signCatalog(app, cert: c, options: SignDefaults.current) } }
             Button("تحميل وتثبيت مكرر") {
                 if let c = model.defaultCertificate {
                     var o = SignDefaults.current; o.bundleID = AppModel.duplicateID(app.bundleID)
