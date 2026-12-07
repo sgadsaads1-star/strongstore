@@ -90,6 +90,8 @@ final class TransferCenter: NSObject, ObservableObject {
     }
 
     private let lock = NSLock()
+    /// محاولات الاستئناف لكل تنزيل باتصال واحد
+    fileprivate var singleRetries: [String: Int] = [:]
     private var responseData: [Int: Data] = [:]
     private var lastReport: [ObjectIdentifier: (Double, TimeInterval)] = [:]
     /// مهام عادية انلغت لأنها انتقلت لجلسة الخلفية (مو خطأ)
@@ -374,9 +376,6 @@ extension TransferCenter: URLSessionDownloadDelegate, URLSessionDataDelegate {
             }
         }
     }
-
-    /// محاولات الاستئناف لكل تنزيل باتصال واحد
-    private var singleRetries: [String: Int] = [:]
 
     private static let transientCodes: Set<Int> = [
         NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
