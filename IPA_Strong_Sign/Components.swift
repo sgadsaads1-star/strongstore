@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 // MARK: - أيقونة التطبيق
 
@@ -47,7 +48,10 @@ struct BlurredIcon: View {
 
 struct GetButton: View {
     @EnvironmentObject var model: AppModel
-    @EnvironmentObject var transfers: TransferCenter
+    /// ما نراقب كل TransferCenter: تقدّم أي تنزيل جان يعيد رسم كل أزرار "احصل" بالشاشة (ثقل وتقطيع).
+    /// كل زر يتابع مهمته هو بس.
+    @State private var job: Job?
+    private var transfers: TransferCenter { .shared }
     let app: CatalogApp
     var big = false
     /// فوق صورة (البطاقات الكبيرة): كبسولة زجاجية فاتحة ونص أبيض
@@ -66,7 +70,6 @@ struct GetButton: View {
     }
 
     var body: some View {
-        let job = transfers.job(app.id) ?? transfers.job(app.id + "-dl")
         let status = registry.status(of: app)
         let label: String = {
             if job?.signedFile != nil { return "تثبيت" }
@@ -122,6 +125,9 @@ struct GetButton: View {
         }
         .sheet(isPresented: $advanced) { SignSheet(target: .catalog(app)).environmentObject(model).environmentObject(transfers) }
         .sheet(isPresented: $addCert) { AddCertificateSheet().environmentObject(model) }
+        .onReceive(TransferCenter.shared.$jobs.map { [id = app.id] jobs in
+            jobs.first { $0.id == id } ?? jobs.first { $0.id == id + "-dl" }
+        }.removeDuplicates()) { job = $0 }
     }
 }
 

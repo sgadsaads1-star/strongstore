@@ -64,6 +64,7 @@ struct TodayView: View {
                                 }
                             }
                             if sh.todayGames.count > 6 { StoryCard(app: sh.todayGames[6], kicker: "لا تفوّتها", headline: "مغامرة جديدة تنتظرك.", tint: Theme.purple) }
+                            EndlessFeed()
                         }
                     }
                 }
@@ -633,5 +634,49 @@ struct AppJobs: View {
     let key: String
     var body: some View {
         ForEach(transfers.jobs.filter { $0.id == key || $0.id == key + "-dl" || $0.id.hasPrefix(key + "#") }) { JobBanner(job: $0).padding(.horizontal, 20) }
+    }
+}
+
+// MARK: - تصفح لا نهائي بآخر صفحة اليوم
+
+/// قوائم تطبيقات تنحمّل وحدة ورا الثانية كل ما توصل للآخر. الترتيب يتغير كل يوم.
+struct EndlessFeed: View {
+    @EnvironmentObject var model: AppModel
+    @State private var pool: [CatalogApp] = []
+    @State private var pages = 1
+    private let pageSize = 8
+    private let titles = ["اكتشف أكثر", "قد يعجبك", "تستاهل التجربة", "من مكتبة المتجر", "مختارات منوّعة", "جرّب شي جديد"]
+
+    var body: some View {
+        LazyVStack(spacing: 30) {
+            ForEach(0..<pages, id: \.self) { p in
+                let start = p * pageSize
+                if start < pool.count {
+                    ListCard(title: titles[p % titles.count], subtitle: p == 0 ? "تصفّح بلا نهاية" : "",
+                             apps: Array(pool[start..<min(pool.count, start + pageSize)]), limit: pageSize)
+                        .onAppear {
+                            if p == pages - 1, (p + 1) * pageSize < pool.count { pages += 1 }
+                        }
+                }
+            }
+        }
+        .task(id: model.catalog.count) {
+            let all = model.catalog
+            pool = await Task.detached(priority: .utility) { Self.dailyShuffle(all) }.value
+            pages = 1
+        }
+    }
+
+    /// ترتيب ثابت طول اليوم (ما يتغير كل ما ترجع للصفحة)، ويتبدل باليوم الثاني
+    nonisolated static func dailyShuffle(_ apps: [CatalogApp]) -> [CatalogApp] {
+        var seed = UInt64(Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 1)
+        func next() -> UInt64 { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return seed >> 33 }
+        var list = apps.filter { $0.iconURL != nil && $0.downloadURL != nil }
+        if list.count > 1 {
+            for i in stride(from: list.count - 1, to: 0, by: -1) {
+                list.swapAt(i, Int(next() % UInt64(i + 1)))
+            }
+        }
+        return list
     }
 }
