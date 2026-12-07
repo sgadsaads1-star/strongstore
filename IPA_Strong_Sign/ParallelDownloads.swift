@@ -64,6 +64,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         var started: Date?
         /// أكثر عدد اتصالات يقبله السيرفر لهذا التنزيل (ينعرف لما يرفض اتصال)
         var cap: Int?
+        /// الرابط الأصلي إذا السيرفر حوّلنا لرابط تخزين مباشر (نرجعله بس إذا الرابط المباشر انتهى)
+        var origin: URL?
         var downloaded: Int64 { parts.reduce(0) { $0 + ($1.pos - $1.start) } }
         var gentle: Bool { DownloadPolicy.isGentle(url) }
         var limit: Int { min(cap ?? Int.max, gentle ? DownloadPolicy.gentleConnections : ParallelDownloads.maxConnections) }
@@ -155,6 +157,12 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             guard let self, err == nil, let http = resp as? HTTPURLResponse, http.statusCode == 206,
                   let total = Self.totalSize(http), total >= Self.minParallelSize
             else { DispatchQueue.main.async { fallback() }; return }
+            // iKiraPlus: إذا السيرفر يحوّل لرابط تخزين مباشر، الأجزاء تنزل من الرابط المباشر (سرعة كاملة)
+            // وسيرفرهم ما ينطلب منه غير هالطلب الواحد. إذا الرابط المباشر انتهى نرجعله مرة وحدة.
+            if DownloadPolicy.isGentle(url), let final = http.url, final.host != url.host, !DownloadPolicy.isGentle(final) {
+                self.q.async { self.begin(final, key: key, title: title, icon: icon, total: total, origin: url) }
+                return
+            }
             // نحفظ الرابط الأصلي مو النهائي: روابط GitHub النهائية (objects.githubusercontent) تنتهي بعد دقائق،
             // فكل اتصال يتبع التحويل بنفسه وما يتأثر إذا التنزيل طوّل أو كمل بعدين
             self.q.async { self.begin(url, key: key, title: title, icon: icon, total: total) }
@@ -174,7 +182,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         return Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces))
     }
 
-    private func begin(_ url: URL, key: String, title: String, icon: URL?, total: Int64) {
+    private func begin(_ url: URL, key: String, title: String, icon: URL?, total: Int64, origin: URL? = nil) {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Incoming", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let target = dir.appendingPathComponent(UUID().uuidString + ".part")
@@ -188,6 +196,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         while s < total { let e = min(total - 1, s + size - 1); parts.append(Part(start: s, end: e, pos: s)); s = e + 1 }
 
         states[key] = State(key: key, title: title, icon: icon?.absoluteString, url: url, total: total, target: target.path, parts: parts, started: Date())
+        states[key]?.origin = origin
         persist()
         for i in parts.indices { launch(key, part: i) }
     }
@@ -263,6 +272,10 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             else if !launchWaiting(r.key, session: r.session) { steal(r.key, session: r.session) }
             return
         }
+        // الرابط المباشر انتهى: نجيب رابط جديد من السيرفر الأصلي (طلب واحد) والأجزاء تكمل من مكانها
+        if st.origin != nil, [401, 403, 404, 410].contains(r.status) || refreshing.contains(r.key) {
+            if refreshing.contains(r.key) || refreshURL(r.key) { return }
+        }
         // السيرفر المحدود رفض: نوقف فوراً بدون محاولات
         if st.gentle && r.status == 403 { fail(r.key, "السيرفر رفض الطلب (403)"); return }
         // الجزء ما كمل: نكمل من نفس النقطة (البيانات المنكتبة ما تضيع)
@@ -295,6 +308,32 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         } else {
             fail(r.key, (error as NSError?)?.localizedDescription ?? "انقطع التنزيل")
         }
+    }
+
+    private var refreshing: Set<String> = []
+    private var lastRefresh: [String: Date] = [:]
+
+    /// يطلب رابط مباشر جديد من الرابط الأصلي. يرجّع true إذا بدا الطلب
+    private func refreshURL(_ key: String) -> Bool {
+        guard let st = states[key], let origin = st.origin, !refreshing.contains(key),
+              Date().timeIntervalSince(lastRefresh[key] ?? .distantPast) > 60 else { return false }
+        refreshing.insert(key); lastRefresh[key] = Date()
+        var probe = URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        URLSession.shared.dataTask(with: probe) { [weak self] _, resp, _ in
+            guard let self else { return }
+            self.q.async {
+                self.refreshing.remove(key)
+                guard self.states[key] != nil else { return }
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 206, let u = http.url else {
+                    self.fail(key, "انتهت صلاحية رابط التنزيل"); return
+                }
+                self.states[key]?.url = u
+                self.persist()
+                for i in self.states[key]?.parts.indices ?? 0..<0 { self.launch(key, part: i) }
+            }
+        }.resume()
+        return true
     }
 
     /// اتصال فرغ: ياخذ قطعة منتظرة (ما بدت أو رفضها السيرفر قبل). يرجّع true إذا لگى وحدة
