@@ -215,6 +215,13 @@ final class TransferCenter: NSObject, ObservableObject {
         Notifier.requestPermission()
     }
 
+    /// تنزيل متوازي وقف مؤقتاً: نوقف أجزاءه اللي بجلسة الخلفية (يكمل بعدين من النقطة المحفوظة)
+    func cancelBackgroundParts(_ key: String) {
+        session.getAllTasks { tasks in
+            tasks.filter { Self.meta($0)?.key == key && Self.meta($0)?.part != nil }.forEach { $0.cancel() }
+        }
+    }
+
     /// جزء من تنزيل متوازي ينتقل لجلسة الخلفية
     func backgroundPart(_ request: URLRequest, key: String, title: String, icon: String?, part: Int) {
         let task = session.downloadTask(with: request)

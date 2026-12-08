@@ -66,6 +66,9 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         var cap: Int?
         /// الرابط الأصلي إذا السيرفر حوّلنا لرابط تخزين مباشر (نرجعله بس إذا الرابط المباشر انتهى)
         var origin: URL?
+        /// التنزيل وقف (انقطع/انتهى الرابط): الملف والتقدّم محفوظين، ويكمل من نفس النقطة.
+        /// اختياري حتى الحالات المحفوظة من نسخة أقدم تنقرى عادي.
+        var paused: Bool?
         var downloaded: Int64 { parts.reduce(0) { $0 + ($1.pos - $1.start) } }
         var gentle: Bool { DownloadPolicy.isGentle(url) }
         var limit: Int { min(cap ?? Int.max, gentle ? DownloadPolicy.gentleConnections : ParallelDownloads.maxConnections) }
@@ -134,6 +137,16 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.moveToBackground()
         }
+        // رجعت للتطبيق: التنزيلات اللي وقفت تكمل وحدها من نفس النقطة
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.resumePausedDownloads()
+        }
+        // تنزيل واقف أكثر من 7 أيام: نحذفه حتى ما ياخذ مساحة
+        let old = Date().addingTimeInterval(-7 * 24 * 3600)
+        for (key, st) in states where st.paused == true && (st.started ?? .distantPast) < old {
+            try? FileManager.default.removeItem(atPath: st.target)
+            states[key] = nil
+        }
     }
 
     private func persist() {
@@ -144,6 +157,17 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
 
     /// يفحص السيرفر: إذا يدعم Range والملف كبير → تنزيل متوازي، وإلا fallback (اتصال واحد)
     func start(_ url: URL, key: String, title: String, icon: URL?, fallback: @escaping () -> Void) {
+        // نفس التطبيق نزل منه جزء قبل: نكمل من نفس النقطة بدل ما نبدي من الصفر
+        let saved: State? = q.sync {
+            guard let st = states[key], FileManager.default.fileExists(atPath: st.target) else { return nil }
+            return st
+        }
+        if let saved {
+            let busy: Bool = q.sync { running.values.contains { $0.key == key } || saved.inBackground }
+            if busy && saved.paused != true { return }   // شغال أصلاً
+            resume(key, probeURL: saved.origin ?? url, fallback: fallback)
+            return
+        }
         var probe = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         let t = URLSession.shared.dataTask(with: probe) { [weak self] _, resp, err in
@@ -209,7 +233,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     }
 
     private func launch(_ key: String, part i: Int, session: Int? = nil) {
-        guard let st = states[key], !st.inBackground, i < st.parts.count, !st.parts[i].isDone,
+        guard let st = states[key], !st.inBackground, st.paused != true, i < st.parts.count, !st.parts[i].isDone,
               // نفس القطعة ما تنطلب مرتين بنفس الوقت
               !running.values.contains(where: { $0.key == key && $0.part == i }),
               // ولا أكثر من الاتصالات اللي يقبلها السيرفر: القطعة تنتظر لحد ما يفرغ اتصال
@@ -412,12 +436,91 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
         SelfTest.log("fail \(message)")
         #endif
         cancelTasks(key)
+        transfers.cancelBackgroundParts(key)
+        // ما نحذف اللي نزل: التنزيل يوقف مؤقتاً ويكمل من نفس النقطة (لما ترجع للتطبيق أو تضغط احصل)
+        if let st = states[key], st.downloaded > 0, FileManager.default.fileExists(atPath: st.target) {
+            states[key]?.paused = true
+            states[key]?.inBackground = false
+            clearRetries(key)
+            persist()
+            let p = Double(st.downloaded) / Double(max(1, st.total))
+            DispatchQueue.main.async {
+                self.transfers.update(key) { $0.stage = .failed("وقف التنزيل عند \(Int(p * 100))٪ — يكمل من نفس المكان لما ترجع للتطبيق أو تضغط احصل") }
+                Notifier.post(title: st.title, body: "وقف التنزيل عند \(Int(p * 100))٪. افتح StrongStore حتى يكمل من نفس المكان.")
+            }
+            return
+        }
         if let st = states.removeValue(forKey: key) { try? FileManager.default.removeItem(atPath: st.target) }
         persist()
         DispatchQueue.main.async {
             self.transfers.update(key) { $0.stage = .failed("فشل التنزيل: \(message)") }
             Notifier.post(title: "التنزيل", body: message)
         }
+    }
+
+    private func clearRetries(_ key: String) {
+        retries = retries.filter { !$0.key.hasPrefix(key + "#") }
+        attemptStart = attemptStart.filter { !$0.key.hasPrefix(key + "#") }
+        notBefore = notBefore.filter { !$0.key.hasPrefix(key + "#") }
+    }
+
+    /// رجعت للتطبيق: كل تنزيل واقف يكمل من نفس النقطة
+    private func resumePausedDownloads() {
+        let keys: [(String, URL)] = q.sync { states.values.filter { $0.paused == true }.map { ($0.key, $0.origin ?? $0.url) } }
+        for (key, url) in keys {
+            resume(key, probeURL: url) { [weak self] in
+                // الملف تغيّر بالسيرفر: لازم ينزل من جديد، بس بس إذا المستخدم ضغط احصل
+                self?.transfers.update(key) { $0.stage = .failed("الملف تغيّر بالسيرفر — اضغط احصل حتى ينزل من جديد") }
+            }
+        }
+    }
+
+    /// يكمل تنزيل محفوظ: يجيب رابط جديد (الروابط المباشرة تنتهي) ويطلب الأجزاء الباقية بس
+    private func resume(_ key: String, probeURL: URL, fallback: @escaping () -> Void) {
+        let claimed: State? = q.sync {
+            guard let st = states[key], st.paused == true || !running.values.contains(where: { $0.key == key }) else { return nil }
+            states[key]?.paused = nil
+            return st
+        }
+        guard let st = claimed else { return }
+        DispatchQueue.main.async {
+            self.transfers.upsert(Job(id: key, kind: .download, title: st.title, iconURL: st.icon.flatMap(URL.init(string:)),
+                                      stage: .downloading, progress: Double(st.downloaded) / Double(max(1, st.total))))
+        }
+        var probe = URLRequest(url: probeURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        URLSession.shared.dataTask(with: probe) { [weak self] _, resp, err in
+            guard let self else { return }
+            self.q.async {
+                guard let st = self.states[key] else { return }
+                guard err == nil, let http = resp as? HTTPURLResponse, http.statusCode == 206,
+                      Self.totalSize(http) == st.total else {
+                    // الملف تغيّر بالسيرفر أو ما يدعم الاستكمال
+                    if let http = resp as? HTTPURLResponse, http.statusCode == 206 || http.statusCode == 200 {
+                        try? FileManager.default.removeItem(atPath: st.target)
+                        self.states[key] = nil; self.persist()
+                        DispatchQueue.main.async { fallback() }
+                    } else {
+                        self.states[key]?.paused = true; self.persist()
+                        DispatchQueue.main.async {
+                            self.transfers.update(key) { $0.stage = .failed("ما گدرنا نوصل للسيرفر — يكمل من نفس المكان لما ترجع أو تضغط احصل") }
+                        }
+                    }
+                    return
+                }
+                // رابط التخزين المباشر الجديد (iKiraPlus) أو نفس الرابط
+                if st.origin != nil, let final = http.url { self.states[key]?.url = final }
+                self.states[key]?.inBackground = false
+                self.states[key]?.cap = nil
+                self.clearRetries(key)
+                self.persist()
+                #if DEBUG
+                SelfTest.log("resume \(key) at \(st.downloaded)/\(st.total)")
+                #endif
+                if st.parts.allSatisfy(\.isDone) { self.finish(key); return }
+                for i in st.parts.indices { self.launch(key, part: i) }
+            }
+        }.resume()
     }
 
     private func fallbackToSingle(_ key: String) {
@@ -515,7 +618,8 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     /// جزء فشل بجلسة الخلفية: يكمل من نفس النقطة (resume data) إذا ممكن، وإلا يعيد طلبه
     func backgroundPartFailed(key: String, part i: Int, resumeData: Data? = nil, response: HTTPURLResponse? = nil) {
         q.async { [self] in
-            guard let st = states[key], i < st.parts.count, !st.parts[i].isDone else { return }
+            // التنزيل وقف أو رجع للاتصال المباشر: ما نعيد طلب الجزء بجلسة الخلفية
+            guard let st = states[key], i < st.parts.count, !st.parts[i].isDone, st.inBackground, st.paused != true else { return }
             if st.gentle && response?.statusCode == 403 { fail(key, "السيرفر رفض الطلب (403)"); return }
             let inFlight = bgWritten[key]?[i] ?? 0
             let n = countFailure(key, i, pos: st.parts[i].pos + inFlight, gentle: st.gentle)
@@ -546,7 +650,7 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
     /// عند فتح التطبيق: تنزيلات متوازية انقطعت (التطبيق انسد وهي بالواجهة) تكمل
     func resumeOrphans(activeBackgroundKeys: Set<String>) {
         q.async { [self] in
-            for (key, st) in states where !activeBackgroundKeys.contains(key) && !running.values.contains(where: { $0.key == key }) {
+            for (key, st) in states where st.paused != true && !activeBackgroundKeys.contains(key) && !running.values.contains(where: { $0.key == key }) {
                 guard FileManager.default.fileExists(atPath: st.target) else { states[key] = nil; continue }
                 states[key]?.inBackground = false
                 if st.parts.allSatisfy(\.isDone) { finish(key); continue }
