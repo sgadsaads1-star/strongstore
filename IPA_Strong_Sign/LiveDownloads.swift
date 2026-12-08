@@ -12,6 +12,9 @@ private struct BarState: Equatable {
     var status: String
     var finished: Bool
     var failed: Bool
+    /// الشغل الأساسي خلص (التطبيق انسلّم لـ iOS) والتطبيق بس يتأكد من التثبيت:
+    /// نسكّر الشريط فوراً بس نبقي التطبيق شغال بالخلفية لحد ما يخلص التأكد
+    var quiet = false
     var busy: Bool { !finished }
 }
 
@@ -27,7 +30,8 @@ private extension Job {
         case .installing(let t):
             let sending = t.hasPrefix("جارٍ إرسال")
             let final = t.hasPrefix("تم التثبيت") || t.contains("تحقق من الشاشة")
-            return BarState(progress: sending ? progress : -1, status: t, finished: final, failed: false)
+            let handedOff = t.hasPrefix("تم التسليم")
+            return BarState(progress: sending ? progress : -1, status: t, finished: final, failed: false, quiet: handedOff)
         }
     }
 }
@@ -79,14 +83,17 @@ final class LiveDownloads {
         if let prev, prev.0 == s { return }
         if let prev, prev.0.status == s.status, prev.0.finished == s.finished, Date().timeIntervalSince(prev.1) < 1 { return }
         if prev?.0.finished == true && s.finished { last[j.id] = (s, Date()); return }
+        // شريط مسكّر (انسلّم لـ iOS): ما نفتحه مرة ثانية لما تجي نتيجة التأكد
+        if prev.map({ $0.0.quiet || $0.0.finished }) == true && (s.quiet || s.finished) { last[j.id] = (s, Date()); return }
         last[j.id] = (s, Date())
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
+        if s.quiet { end(j.id, s); return }
         let state = DownloadActivityAttributes.ContentState(progress: s.progress, status: s.status, finished: s.finished, failed: s.failed)
         if let a = activities[j.id] as? Activity<DownloadActivityAttributes> {
             Task {
                 if s.finished {
-                    await a.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(s.failed ? 120 : 45)))
+                    await a.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(s.failed ? 15 : 4)))
                 } else {
                     await a.update(ActivityContent(state: state, staleDate: nil))
                 }
