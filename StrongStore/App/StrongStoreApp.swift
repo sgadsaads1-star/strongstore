@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct StrongStoreApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var source = SourceService()
     @StateObject private var updates = UpdateChecker()
     @StateObject private var certificates = CertificateStore()
@@ -13,6 +14,7 @@ struct StrongStoreApp: App {
         // Bigger image cache so icons and screenshots don't reload on every scroll.
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 512 << 20)
         Signer.cleanStaleWorkDirs()
+        BackgroundDownloads.shared.reconnect()
     }
 
     var body: some Scene {

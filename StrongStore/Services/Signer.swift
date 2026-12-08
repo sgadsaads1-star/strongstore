@@ -53,6 +53,8 @@ final class Signer {
         do {
             let source = work.appendingPathComponent("source.ipa")
             try await Downloader().download(downloadURL, to: source) { progress(.downloading($0)) }
+            // If it finished while StrongStore was in the background, sign once the user is back.
+            await AppActivity.waitUntilActive()
             progress(.verifying)
             try Self.verify(source, sha256: expectedSHA256, size: expectedSize)
             return try await sign(source: source, in: work, certificate: certificate, options: options, progress: progress)
@@ -170,50 +172,5 @@ final class Signer {
                 cont.resume(returning: ok)
             }
         }
-    }
-}
-
-/// URLSession download with progress, written to a known path.
-final class Downloader: NSObject, URLSessionDownloadDelegate {
-    private var cont: CheckedContinuation<Void, Error>?
-    private var dest: URL!
-    private var onProgress: ((Double) -> Void)?
-
-    func download(_ url: URL, to dest: URL, progress: @escaping (Double) -> Void) async throws {
-        guard url.scheme == "https" else { throw SignError.download("الرابط يجب أن يكون https") }
-        self.dest = dest
-        self.onProgress = progress
-        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            self.cont = c
-            session.downloadTask(with: url).resume()
-        }
-    }
-
-    func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64,
-                    totalBytesWritten w: Int64, totalBytesExpectedToWrite t: Int64) {
-        if t > 0 { onProgress?(Double(w) / Double(t)) }
-    }
-
-    func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let code = (downloadTask.response as? HTTPURLResponse)?.statusCode, code != 200 {
-            finish(SignError.download("HTTP \(code)")); return
-        }
-        do {
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: location, to: dest)
-            finish(nil)
-        } catch { finish(error) }
-    }
-
-    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error { finish(SignError.download(error.localizedDescription)) }
-    }
-
-    private func finish(_ error: Error?) {
-        guard let c = cont else { return }
-        cont = nil
-        if let error { c.resume(throwing: error) } else { c.resume() }
     }
 }
