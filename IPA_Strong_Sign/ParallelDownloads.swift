@@ -163,9 +163,31 @@ final class ParallelDownloads: NSObject, URLSessionDataDelegate {
             return st
         }
         if let saved {
-            let busy: Bool = q.sync { running.values.contains { $0.key == key } || saved.inBackground }
-            if busy && saved.paused != true { return }   // شغال أصلاً
-            resume(key, probeURL: saved.origin ?? url, fallback: fallback)
+            let probeURL = saved.origin ?? url
+            // شغال أصلاً: نرجّع الشريط لحالة التنزيل بدل ما يبقى "بالانتظار"
+            let showRunning = {
+                DispatchQueue.main.async {
+                    self.transfers.update(key) { $0.stage = .downloading; $0.progress = Double(saved.downloaded) / Double(max(1, saved.total)) }
+                }
+            }
+            if saved.paused != true {
+                if q.sync(execute: { running.values.contains { $0.key == key } }) { showRunning(); return }
+                if saved.inBackground {
+                    // أجزاء الخلفية ممكن ماتت (التطبيق انحدّث أو انسد): إذا ماكو وحدة شغالة نكمل إحنا
+                    transfers.hasBackgroundParts(key) { [weak self] has in
+                        guard let self else { return }
+                        if has { showRunning(); return }
+                        self.q.async {
+                            self.states[key]?.inBackground = false
+                            self.states[key]?.paused = true
+                            self.persist()
+                            DispatchQueue.main.async { self.resume(key, probeURL: probeURL, fallback: fallback) }
+                        }
+                    }
+                    return
+                }
+            }
+            resume(key, probeURL: probeURL, fallback: fallback)
             return
         }
         var probe = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)

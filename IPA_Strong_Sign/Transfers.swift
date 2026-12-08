@@ -215,6 +215,14 @@ final class TransferCenter: NSObject, ObservableObject {
         Notifier.requestPermission()
     }
 
+    /// هل اكو أجزاء لهذا التنزيل شغالة بجلسة الخلفية؟ (الجواب على main)
+    func hasBackgroundParts(_ key: String, _ done: @escaping (Bool) -> Void) {
+        session.getAllTasks { tasks in
+            let has = tasks.contains { Self.meta($0)?.key == key && Self.meta($0)?.part != nil && $0.state == .running }
+            DispatchQueue.main.async { done(has) }
+        }
+    }
+
     /// تنزيل متوازي وقف مؤقتاً: نوقف أجزاءه اللي بجلسة الخلفية (يكمل بعدين من النقطة المحفوظة)
     func cancelBackgroundParts(_ key: String) {
         session.getAllTasks { tasks in
