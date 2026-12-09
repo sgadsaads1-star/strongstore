@@ -102,7 +102,7 @@ struct ArchiveSettingsView: View {
             }
             Section {
                 LabeledContent("مكتبة الاستخراج", value: "ZIPFoundation")
-                LabeledContent("طريقة التثبيت", value: "Semi-Local · 127.0.0.1:8080")
+                LabeledContent("طريقة التثبيت", value: "Semi-Local · 127.0.0.1")
             } footer: {
                 Text("التطبيق يستخدم ZIPFoundation، وهي المكتبة اللي تشتغل مع الملفات الكبيرة. إذا فشل فك ملف، التطبيق يعيد المحاولة تلقائياً بطريقة ثانية.")
             }
