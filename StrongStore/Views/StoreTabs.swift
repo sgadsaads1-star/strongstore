@@ -15,11 +15,11 @@ struct TodayView: View {
             StoreScroll {
                 StoreHeader(title: "اليوم", caption: dateLine).padding(.horizontal, 16)
                 if source.apps.isEmpty { LoadingOrError() } else {
-                    HeroCarousel(apps: Array(source.featured.prefix(8)), label: "تطبيق اليوم",
+                    HeroCarousel(apps: Array(source.today.prefix(8)), label: "تطبيق اليوم",
                                  headline: { _ in "نسختك المفضّلة، بمميزات أكثر." })
                     ShelfCard(title: "أحدث التحديثات", caption: "أضيفت مؤخراً",
                               apps: Array(source.recent.prefix(4)), all: source.recent, allTitle: "أحدث التحديثات")
-                    if let pick = source.featured.dropFirst(2).first {
+                    if let pick = source.today.dropFirst(8).first ?? source.today.last {
                         NavigationLink { AppDetailView(app: pick) } label: {
                             HeroCard(app: pick, label: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.")
                         }.buttonStyle(.plain).padding(.horizontal, 16)

@@ -12,6 +12,8 @@ final class SourceService: ObservableObject {
     @Published private(set) var nonGames: [AppEntry] = []
     @Published private(set) var recent: [AppEntry] = []
     @Published private(set) var featured: [AppEntry] = []
+    /// «تطبيق اليوم»: a different set of featured apps every day, the same for everyone on that day.
+    @Published private(set) var today: [AppEntry] = []
 
     func load() async {
         loading = true
@@ -75,6 +77,34 @@ final class SourceService: ObservableObject {
         recent = list.sorted { $0.dateValue > $1.dateValue }
         let hero = list.filter { ($0.featured == true || $0.popular == true) && !$0.screenshots.isEmpty }
         featured = hero.isEmpty ? Array(list.filter { !$0.screenshots.isEmpty }.prefix(8)) : hero
+        today = Self.dailyOrder(featured)
+    }
+
+    /// Featured apps in an order that changes once a day (local calendar day).
+    /// Deterministic: FNV-1a of each app's id mixed with the day number, so every
+    /// device shows the same order on the same day, and the order rotates at midnight.
+    nonisolated static func dailyOrder(_ apps: [AppEntry], date: Date = Date()) -> [AppEntry] {
+        let cal = Calendar(identifier: .gregorian)
+        let start = cal.startOfDay(for: date)
+        let day = UInt64(max(0, Int(start.timeIntervalSince1970 / 86_400 + 0.5)))
+        func mix(_ x: UInt64) -> UInt64 {   // splitmix64 finalizer
+            var z = x &+ 0x9E37_79B9_7F4A_7C15
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        func fnv(_ s: String) -> UInt64 {
+            var h: UInt64 = 0xCBF2_9CE4_8422_2325
+            for b in s.utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01B3 }
+            return h
+        }
+        return apps.map { (mix(fnv($0.id) ^ mix(day)), $0) }.sorted { $0.0 < $1.0 }.map { $0.1 }
+    }
+
+    /// Call when the app returns to the foreground, so a new day shows a new pick.
+    func refreshToday() {
+        let next = Self.dailyOrder(featured)
+        if next.map(\.id) != today.map(\.id) { today = next }
     }
 
     func games(_ genre: GameGenre) -> [AppEntry] { games.filter { $0.subCategory == genre.rawValue } }

@@ -8,6 +8,7 @@ struct StrongStoreApp: App {
     @StateObject private var installer = InstallCoordinator()
     @StateObject private var library = LibraryStore()
     @StateObject private var nav = StoreNavigation()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         // Bigger image cache so icons and screenshots don't reload on every scroll.
@@ -32,6 +33,9 @@ struct StrongStoreApp: App {
                     await source.load()
                     await updates.check()
                 }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { source.refreshToday() }   // new day → new «تطبيق اليوم»
         }
     }
 }
