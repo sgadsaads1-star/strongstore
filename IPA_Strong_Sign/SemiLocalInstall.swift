@@ -4,33 +4,29 @@ import UIKit
 
 // MARK: - التثبيت Semi-Local (الطريقة الوحيدة)
 //
-// IPA الموقّع يبقى على الآيفون ويُرسل لـ iOS من http://127.0.0.1:<PORT>/<SESSION_UUID>.ipa
-// المنفذ 8080 أولاً، وإذا مشغول (تطبيق توقيع ثاني أو خادم قديم ما تسكّر) ناخذ منفذ ثاني فاضي.
+// IPA الموقّع يبقى على الآيفون ويُرسل لـ iOS من http://127.0.0.1:8080/<SESSION_UUID>.ipa
 // الاعتماد الخارجي الوحيد هو مولّد الـ manifest: سيرفر IPA Strong (ipastrong.pages.dev/genPlist)
 // وإذا ما متوفر، البديل api.palera.in/genPlist.
 // ويستلم فقط: اسم التطبيق، المعرّف، الإصدار، والرابط المحلي — أبداً ما يستلم IPA أو p12 أو البروفايل.
 
 struct SemiLocalInstallLinks {
     static let host = "127.0.0.1"
-    /// المنافذ بالترتيب. 0 = أي منفذ فاضي يختاره النظام
-    static let ports: [UInt16] = [8080, 8081, 8082, 8090, 9080, 0]
+    static let port = 8080
     /// مولّدات الـ manifest بالترتيب: سيرفرنا أولاً، وبعده البديل
     static let manifestHosts = ["ipastrong.pages.dev", "api.palera.in"]
 
     let packageURL: URL
     let manifestURL: URL
     let installURL: URL
-    var pageURL: URL { URL(string: "http://\(Self.host):\(port)/install?session=\(sessionID.uuidString)")! }
+    var pageURL: URL { URL(string: "http://\(Self.host):\(Self.port)/install?session=\(sessionID.uuidString)")! }
     let sessionID: UUID
-    let port: Int
 
-    init(sessionID: UUID, port: Int, bundleID: String, appName: String, bundleVersion: String, manifestHost: String) throws {
+    init(sessionID: UUID, bundleID: String, appName: String, bundleVersion: String, manifestHost: String) throws {
         self.sessionID = sessionID
-        self.port = port
         var payload = URLComponents()
         payload.scheme = "http"
         payload.host = Self.host
-        payload.port = port
+        payload.port = Self.port
         payload.path = "/\(sessionID.uuidString).ipa"
         guard let packageURL = payload.url else { throw InstallError.invalidURL }
 
@@ -62,8 +58,8 @@ enum InstallError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingFile: return "الملف الموقّع غير موجود على الجهاز. وقّع التطبيق مرة ثانية."
-        case .portUnavailable(let d): return "تعذّر تشغيل الخادم المحلي للتثبيت (\(d)). سكّر التطبيق من الخلفية وافتحه وحاول مرة ثانية."
-        case .serverUnreachable: return "الخادم المحلي ما يستجيب. حاول مرة ثانية."
+        case .portUnavailable(let d): return "المنفذ 8080 مشغول أو تعذّر تشغيل الخادم المحلي (\(d)). أغلق التطبيقات الثانية وحاول مرة ثانية."
+        case .serverUnreachable: return "الخادم المحلي ما يستجيب على 127.0.0.1:8080. حاول مرة ثانية."
         case .manifestUnavailable(let d): return "تعذّر الوصول لخدمة التثبيت: \(d). تأكد من الإنترنت وحاول مرة ثانية."
         case .invalidURL: return "تعذّر إنشاء رابط التثبيت."
         case .timedOut: return "iOS ما طلب الملف. وافق على نافذة التثبيت وحاول مرة ثانية."
@@ -128,13 +124,10 @@ final class LoopbackServer {
     private var sessions: [UUID: Session] = [:]
     private var latest: UUID?
 
-    /// المنفذ اللي الخادم شغال عليه هسه
-    private var port: Int = 0
-
-    /// يشغّل الخادم إذا مو شغال ويسجّل الجلسة، ويرجّع المنفذ. يرمي خطأ إذا كل المنافذ فشلت.
-    func register(_ id: UUID, session: Session) async throws -> Int {
+    /// يشغّل الخادم إذا مو شغال ويسجّل الجلسة. يرمي خطأ إذا المنفذ مشغول.
+    func register(_ id: UUID, session: Session) async throws {
         try await ensureListening()
-        return queue.sync { sessions[id] = session; latest = id; return port }
+        queue.sync { sessions[id] = session; latest = id }
     }
 
     func setPage(_ page: String, for id: UUID) {
@@ -151,26 +144,11 @@ final class LoopbackServer {
 
     private func ensureListening() async throws {
         if queue.sync(execute: { listener != nil }) { return }
-        var last = "unknown"
-        for p in SemiLocalInstallLinks.ports {
-            do {
-                let (l, actual) = try await listen(on: p)
-                queue.sync { listener = l; port = actual }
-                return
-            } catch InstallError.portUnavailable(let d) {
-                last = d
-            }
-        }
-        throw InstallError.portUnavailable(last)
-    }
-
-    /// يحاول يفتح الخادم على منفذ واحد (0 = أي منفذ فاضي). يرجّع الخادم والمنفذ الفعلي.
-    private func listen(on p: UInt16) async throws -> (NWListener, Int) {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         params.acceptLocalOnly = true
         params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(SemiLocalInstallLinks.host),
-                                                 port: NWEndpoint.Port(rawValue: p) ?? .any)
+                                                 port: NWEndpoint.Port(rawValue: UInt16(SemiLocalInstallLinks.port))!)
         let l: NWListener
         do { l = try NWListener(using: params) } catch { throw InstallError.portUnavailable(error.localizedDescription) }
         l.newConnectionHandler = { [weak self] c in self?.accept(c) }
@@ -179,27 +157,22 @@ final class LoopbackServer {
             let finish: (Result<Void, Error>) -> Void = { r in
                 guard !done else { return }; done = true; cont.resume(with: r)
             }
-            l.stateUpdateHandler = { [weak self] state in
+            l.stateUpdateHandler = { state in
                 switch state {
                 case .ready: finish(.success(()))
-                case .failed where done, .waiting where done:
-                    // الخادم مات بعد ما اشتغل (مثلاً iOS سكّره بالخلفية): نسكّره ونخلي التثبيت الجاي يفتح واحد جديد
-                    l.cancel()
-                    if self?.listener === l { self?.listener = nil }
+                case .failed where done: self.listener = nil
                 case .failed(let e), .waiting(let e): l.cancel(); finish(.failure(InstallError.portUnavailable(e.localizedDescription)))
                 case .cancelled: finish(.failure(InstallError.portUnavailable("cancelled")))
                 default: break
                 }
             }
             l.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 4) {
+            queue.asyncAfter(deadline: .now() + 5) {
                 guard !done else { return }   // الخادم اشتغل: لا تلغيه
                 l.cancel(); finish(.failure(InstallError.portUnavailable("timeout")))
             }
         }
-        let actual = Int(queue.sync { l.port?.rawValue } ?? p)
-        guard actual > 0 else { l.cancel(); throw InstallError.portUnavailable("no port") }
-        return (l, actual)
+        queue.sync { listener = l }
     }
 
     // MARK: الاتصالات
@@ -366,6 +339,9 @@ final class InstallCenter: ObservableObject {
         do {
             guard FileManager.default.fileExists(atPath: file.path) else { throw InstallError.missingFile }
             let info = try await Task.detached(priority: .userInitiated) { try SignedIPAReader.read(file) }.value
+            let candidates = try SemiLocalInstallLinks.manifestHosts.map {
+                try SemiLocalInstallLinks(sessionID: id, bundleID: info.bundleID, appName: info.name, bundleVersion: info.version, manifestHost: $0)
+            }
             let size = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value ?? 0
             // حالة التطبيق على الجهاز قبل التثبيت (حتى نعرف بعدين إذا تغيّرت)
             let before = await Task.detached(priority: .utility) { DeviceApps.state(of: info.bundleID) }.value
@@ -392,10 +368,7 @@ final class InstallCenter: ObservableObject {
                 }
             )
             beginBackground(id)
-            let port = try await LoopbackServer.shared.register(id, session: session)
-            let candidates = try SemiLocalInstallLinks.manifestHosts.map {
-                try SemiLocalInstallLinks(sessionID: id, port: port, bundleID: info.bundleID, appName: info.name, bundleVersion: info.version, manifestHost: $0)
-            }
+            try await LoopbackServer.shared.register(id, session: session)
             let links = try await verify(candidates)
             LoopbackServer.shared.setPage(Self.page(links.installURL, name: info.name), for: id)
 
