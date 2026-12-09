@@ -206,7 +206,9 @@ final class AppModel: ObservableObject {
     /// (FNV-1a of the app id mixed with the day number), so every device agrees on the day's pick.
     nonisolated static func dailyOrder(_ list: [CatalogApp], date: Date = Date()) -> [CatalogApp] {
         let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
-        let day = UInt64((c.year ?? 0) * 10_000 + (c.month ?? 0) * 100 + (c.day ?? 0))
+        let y: Int = c.year ?? 0, m: Int = c.month ?? 0, d: Int = c.day ?? 0
+        let ymd: Int = y * 10_000 + m * 100 + d
+        let day = UInt64(ymd)
         func mix(_ x: UInt64) -> UInt64 {   // splitmix64
             var z = x &+ 0x9E37_79B9_7F4A_7C15
             z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
@@ -219,7 +221,9 @@ final class AppModel: ObservableObject {
             return h
         }
         let seed = mix(day)
-        return list.map { (mix(fnv($0.id) ^ seed), $0) }.sorted { $0.0 < $1.0 }.map { $0.1 }
+        let keyed: [(UInt64, CatalogApp)] = list.map { a in (mix(fnv(a.id) ^ seed), a) }
+        let sorted: [(UInt64, CatalogApp)] = keyed.sorted { l, r in l.0 < r.0 }
+        return sorted.map { p in p.1 }
     }
 
     func apps(in c: AppCategory) -> [CatalogApp] { shelves.byCategory[c] ?? [] }
