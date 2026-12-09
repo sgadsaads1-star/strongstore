@@ -192,13 +192,34 @@ final class AppModel: ObservableObject {
         }
         s.featuredApps = featured(s.nonGames, featuredKeys, 12)
         s.featuredGames = featured(games, gameKeys, 12)
-        s.todayApps = Array(s.featuredApps.prefix(3))
-        s.todayGames = Array(s.featuredGames.prefix(6))
+        // «تطبيق اليوم» و«لعبة اليوم» تتبدل كل يوم: نفس الاختيار لكل المستخدمين باليوم الواحد
+        s.todayApps = Array(dailyOrder(s.featuredApps).prefix(3))
+        s.todayGames = Array(dailyOrder(s.featuredGames).prefix(6))
         s.recentAll = recent(all, 4)
         s.recentApps = recent(s.nonGames, 18)
         s.recentGames = recent(games, 18)
         s.suggestions = featured(all, featuredKeys + gameKeys, 5)
         return s
+    }
+
+    /// Same list in an order that changes once a day (local calendar day). Deterministic
+    /// (FNV-1a of the app id mixed with the day number), so every device agrees on the day's pick.
+    nonisolated static func dailyOrder(_ list: [CatalogApp], date: Date = Date()) -> [CatalogApp] {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+        let day = UInt64((c.year ?? 0) * 10_000 + (c.month ?? 0) * 100 + (c.day ?? 0))
+        func mix(_ x: UInt64) -> UInt64 {   // splitmix64
+            var z = x &+ 0x9E37_79B9_7F4A_7C15
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        func fnv(_ s: String) -> UInt64 {
+            var h: UInt64 = 0xCBF2_9CE4_8422_2325
+            for b in s.utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01B3 }
+            return h
+        }
+        let seed = mix(day)
+        return list.map { (mix(fnv($0.id) ^ seed), $0) }.sorted { $0.0 < $1.0 }.map { $0.1 }
     }
 
     func apps(in c: AppCategory) -> [CatalogApp] { shelves.byCategory[c] ?? [] }
