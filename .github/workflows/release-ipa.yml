@@ -1,0 +1,43 @@
+name: Build and publish StrongStore IPA
+# Builds the unsigned IPA and puts it on the "latest" release of this repo
+# (stable link: releases/download/latest/StrongStore.ipa).
+on:
+  push:
+    branches: [claude/cool-edison-b7cx6m]
+    paths: ['StrongStore/**', 'project.yml', '.github/workflows/release-ipa.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-ipa
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild -project StrongStore.xcodeproj -scheme StrongStore -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -n 40
+      - name: Package
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/StrongStore.app out/Payload/
+          (cd out && zip -qry StrongStore.ipa Payload)
+          ls -l out/StrongStore.ipa; shasum -a 256 out/StrongStore.ipa
+      - name: Publish
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "StrongStore" \
+            --notes "StrongStore — IPA Strong. «تطبيق اليوم» يتغير كل يوم." --target "$GITHUB_SHA"
+          gh release upload latest out/StrongStore.ipa --clobber
