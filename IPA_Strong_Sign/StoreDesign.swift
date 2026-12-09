@@ -5,14 +5,19 @@ import SwiftUI
 
 // MARK: - صور متحركة بدل الفيديو
 
-/// صور التطبيق (من السورس أو App Store) تتحرك ببطء وتتبدّل وحدة ورا الثانية، مثل فيديو المعاينة.
+/// فيديو المعاينة الأصلي من App Store إذا موجود (صامت ويعيد نفسه)، وإذا ما موجود:
+/// صور التطبيق تتحرك (تكبر وتنزلق يمين ويسار) وتتبدّل وحدة ورا الثانية مثل الفيديو.
 /// إذا ما إله صور: أيقونته الكبيرة فوق خلفية ضبابية من ألوانها.
 struct MotionMedia: View {
     let app: CatalogApp
+    /// false بالأماكن الصغيرة الكثيرة (حتى ما تشتغل فيديوهات هواية مرة وحدة)
+    var video = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shots: [URL] = []
     @State private var index = 0
     @State private var zoom = false
+    @State private var videoURL: URL?
+    @State private var videoReady = false
 
     var body: some View {
         GeometryReader { geo in
@@ -20,22 +25,31 @@ struct MotionMedia: View {
                 BlurredIcon(url: app.iconURL)
                 if shots.isEmpty {
                     AppIcon(url: app.iconURL, size: min(geo.size.width, geo.size.height) * 0.42)
-                        .rotationEffect(.degrees(-8))
+                        .rotationEffect(.degrees(zoom ? -4 : -10))
                         .shadow(color: .black.opacity(0.35), radius: 26, y: 16)
-                        .scaleEffect(zoom ? 1.05 : 0.97)
+                        .scaleEffect(zoom ? 1.08 : 0.96)
                         .offset(y: -geo.size.height * 0.08)
                 } else {
                     ForEach(Array(shots.enumerated()), id: \.element) { i, u in
                         if i == index {
-                            // الصورة طولية وتملي بطاقة عريضة وتكبر شوية بالحركة: نحتاج دقة أعلى من حجم البطاقة
-                            CachedImage(url: ScreenshotURL.large(u, points: max(geo.size.width, geo.size.height) * 2.4),
-                                        points: max(geo.size.width, geo.size.height) * 2.4) { Color.clear }
+                            // الصورة تكبر وتنزلق: نحتاج دقة أعلى من حجم البطاقة
+                            let side = max(geo.size.width, geo.size.height) * 2.4
+                            let dir: CGFloat = i % 2 == 0 ? 1 : -1
+                            CachedImage(url: ScreenshotURL.large(u, points: side), points: side) { Color.clear }
                                 .frame(width: geo.size.width, height: geo.size.height)
-                                .scaleEffect(zoom ? 1.14 : 1.02, anchor: i % 2 == 0 ? .top : .center)
+                                .scaleEffect(zoom ? 1.22 : 1.04, anchor: i % 2 == 0 ? .top : .center)
+                                .offset(x: (zoom ? 1 : -1) * dir * geo.size.width * 0.05,
+                                        y: (zoom ? -1 : 1) * geo.size.height * 0.02)
                                 .clipped()
-                                .transition(.opacity)
+                                .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.08)),
+                                                        removal: .opacity))
                         }
                     }
+                }
+                if let videoURL {
+                    LoopingVideo(url: videoURL) { withAnimation(.easeInOut(duration: 0.8)) { videoReady = true } }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .opacity(videoReady ? 1 : 0)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -44,23 +58,28 @@ struct MotionMedia: View {
             // (جان يغطي جرس الإشعارات ويفتح التطبيق بداله)
             .allowsHitTesting(false)
         }
-        // تشتغل بس والبطاقة ظاهرة: من تطلع من الشاشة المهمة تنلغي
+        // تشتغل بس والبطاقة ظاهرة: من تطلع من الشاشة المهمة تنلغي (والفيديو يوقف)
         .task(id: app.id) {
             var t = Transaction(); t.disablesAnimations = true
             withTransaction(t) { zoom = false }
             if shots.isEmpty {
                 var list = app.screenshots
                 if list.isEmpty, let info = await StoreLookup.shared.info(bundleID: app.bundleID) { list = info.screenshots }
-                if !list.isEmpty { withAnimation(.easeInOut(duration: 0.6)) { shots = Array(list.prefix(5)) } }
+                if !list.isEmpty { withAnimation(.easeInOut(duration: 0.6)) { shots = Array(list.prefix(6)) } }
             }
             guard !reduceMotion, !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) { zoom = true }
+            withAnimation(.easeInOut(duration: 7).repeatForever(autoreverses: true)) { zoom = true }
             while shots.count > 1 {
-                try? await Task.sleep(nanoseconds: 5_500_000_000)
+                try? await Task.sleep(nanoseconds: 4_500_000_000)
                 if Task.isCancelled { break }
-                withAnimation(.easeInOut(duration: 1.1)) { index = (index + 1) % shots.count }
+                withAnimation(.easeInOut(duration: 1.0)) { index = (index + 1) % shots.count }
             }
         }
+        .task(id: app.id) {
+            guard video, !reduceMotion else { return }
+            if let u = await VideoLookup.shared.video(bundleID: app.bundleID), !Task.isCancelled { videoURL = u }
+        }
+        .onDisappear { videoURL = nil; videoReady = false }
     }
 }
 
@@ -180,7 +199,7 @@ struct FeaturedCarousel: View {
                 Text(a.subtitle).font(.system(size: 22)).foregroundStyle(Theme.ink3).lineLimit(1)
             }
             ZStack(alignment: .bottom) {
-                MotionMedia(app: a)
+                MotionMedia(app: a, video: false)
                 LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
                 HStack(spacing: 10) {
                     AppIcon(url: a.iconURL, size: 38)

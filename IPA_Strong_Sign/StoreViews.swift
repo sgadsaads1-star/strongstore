@@ -410,7 +410,7 @@ struct AppDetailView: View {
                 .overlay(alignment: .bottom) { Divider().padding(.horizontal, 20) }
 
                 // صور المعاينة (من السورس أو App Store)
-                PreviewShots(shots: shots)
+                PreviewShots(shots: shots, bundleID: app.bundleID)
 
                 // الملخص
                 if !app.parsed.summary.isEmpty {

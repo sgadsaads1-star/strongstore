@@ -10,6 +10,8 @@ struct StoreInfo: Codable, Hashable {
     var age: String?
     var seller: String?
     var genre: String?
+    /// صفحة التطبيق بموقع App Store (منها ناخذ فيديو المعاينة)
+    var pageURL: URL? = nil
 }
 
 /// يجيب المعلومات حسب Bundle ID، مع كاش بالذاكرة وعلى القرص
@@ -18,7 +20,7 @@ actor StoreLookup {
     private var memory: [String: StoreInfo?] = [:]
     private var inflight: [String: Task<StoreInfo?, Never>] = [:]
     private let cacheDir: URL = {
-        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("StoreInfo", isDirectory: true)
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("StoreInfo2", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
@@ -70,7 +72,8 @@ actor StoreLookup {
         return StoreInfo(screenshots: shots, ipadScreenshots: pad,
                          rating: r["averageUserRating"] as? Double, ratingCount: r["userRatingCount"] as? Int,
                          age: r["trackContentRating"] as? String ?? r["contentAdvisoryRating"] as? String,
-                         seller: r["sellerName"] as? String, genre: r["primaryGenreName"] as? String)
+                         seller: r["sellerName"] as? String, genre: r["primaryGenreName"] as? String,
+                         pageURL: (r["trackViewUrl"] as? String).flatMap { URL(string: $0.components(separatedBy: "?")[0]) })
     }
 }
 
@@ -78,6 +81,10 @@ actor StoreLookup {
 /// تنسحب صورة صورة، والضغط يفتحها بالشاشة الكاملة.
 struct PreviewShots: View {
     let shots: [URL]
+    /// لجلب فيديو المعاينة (أول خانة بالصف، مثل App Store)
+    var bundleID = ""
+    @State private var video: URL?
+    @State private var videoReady = false
     @State private var open: URL?
     /// العرض ÷ الطول. من الرابط إذا معروف (صور أبل: 392x696bb.jpg)، وإلا من أول صورة تنحمّل
     @State private var measured: CGFloat?
@@ -85,7 +92,15 @@ struct PreviewShots: View {
     private var aspect: CGFloat { measured ?? shots.first.flatMap(Self.aspect(of:)) ?? 0.5 }
 
     var body: some View {
-        if !shots.isEmpty {
+        // الحاوية تبقى حتى لو فاضية، حتى البحث عن الفيديو يشتغل حتى بدون صور
+        VStack(spacing: 0) { content }
+            .task(id: bundleID) {
+                if !bundleID.isEmpty { video = await VideoLookup.shared.video(bundleID: bundleID) }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        if !shots.isEmpty || video != nil {
             let screen = UIScreen.main.bounds.width
             let landscape = aspect > 1
             // العرضية: عرض الشاشة ناقص طرف حتى الجاية تبين. الطولية: طويلة مثل App Store
@@ -96,6 +111,15 @@ struct PreviewShots: View {
                 Text("المعاينة").font(Theme.display(22)).padding(.horizontal, 20)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 10) {
+                        if let video {
+                            LoopingVideo(url: video) { withAnimation(.easeInOut(duration: 0.6)) { videoReady = true } }
+                                .frame(width: shots.isEmpty ? screen - 56 : width, height: shots.isEmpty ? (screen - 56) * 9 / 16 : h)
+                                .background(Theme.paper2)
+                                .overlay { if !videoReady { ProgressView() } }
+                                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Theme.line, lineWidth: 1))
+                                .shadow(color: .black.opacity(0.22), radius: 10, y: 6)
+                        }
                         ForEach(shots, id: \.self) { u in
                             Button { open = u } label: { tile(u, width: width, height: h) }
                                 .buttonStyle(.plain)
@@ -108,8 +132,8 @@ struct PreviewShots: View {
                 .modifier(PagingBehavior())
             }
             .task(id: shots.first) {
-                guard Self.aspect(of: shots[0]) == nil, measured == nil,
-                      let img = await ImageCache.shared.image(shots[0], px: 300), img.size.height > 0 else { return }
+                guard let first = shots.first, Self.aspect(of: first) == nil, measured == nil,
+                      let img = await ImageCache.shared.image(first, px: 300), img.size.height > 0 else { return }
                 withAnimation(.easeOut(duration: 0.2)) { measured = img.size.width / img.size.height }
             }
             .fullScreenCover(item: $open) { u in
