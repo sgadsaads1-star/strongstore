@@ -10,7 +10,7 @@ actor VideoLookup {
     private var memory: [String: URL?] = [:]
     private var inflight: [String: Task<URL?, Never>] = [:]
     private let defaults = UserDefaults.standard
-    private let key = "previewVideos.v1"
+    private let key = "previewVideos.v2" // v1 حفظ «ماكو فيديو» غلط لكل التطبيقات
 
     func video(bundleID: String) async -> URL? {
         guard !bundleID.isEmpty else { return nil }
@@ -44,7 +44,8 @@ actor VideoLookup {
 
     private static func find(in page: URL) async -> URL? {
         var r = URLRequest(url: page, timeoutInterval: 15)
-        r.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+        // لازم نطلب الصفحة كمتصفح كمبيوتر: بهوية آيفون الموقع يحوّل لتطبيق App Store (itms-appss://) وما يرجّع صفحة
+        r.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
                    forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: r),
               ((resp as? HTTPURLResponse)?.statusCode ?? 200) < 400,
@@ -55,6 +56,11 @@ actor VideoLookup {
     /// أول رابط فيديو بالصفحة. الروابط تجي أحياناً مهرّبة داخل JSON (\/ أو /)
     static func firstVideo(in html: String) -> URL? {
         let text = html.replacingOccurrences(of: "\\u002F", with: "/").replacingOccurrences(of: "\\/", with: "/")
+        // الأدق: "videoUrl" بقسم صور التطبيق نفسه (product_media)
+        if let r = text.range(of: "\"videoUrl\":\"https://[^\"]+\"", options: .regularExpression) {
+            let v = text[r].dropFirst("\"videoUrl\":\"".count).dropLast()
+            if let u = URL(string: String(v)) { return u }
+        }
         for ext in ["m3u8", "mp4"] {
             let pattern = "https://[^\"'\\s<>\\\\]+?\\.\(ext)"
             if let r = text.range(of: pattern, options: .regularExpression), let u = URL(string: String(text[r])) { return u }
