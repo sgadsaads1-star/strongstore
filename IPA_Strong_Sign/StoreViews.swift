@@ -82,6 +82,16 @@ struct TodayView: View {
                             }
                             EndlessFeed()
                         }
+                        // روابط فيديوهات بطاقات اليوم تنجاب من البداية، حتى الفيديو يطلع أسرع لما توصل للبطاقة
+                        .task(id: model.catalog.count) {
+                            let apps = Array((sh.todayApps + sh.todayGames + sh.recentGames.prefix(6)).prefix(14))
+                            await withTaskGroup(of: Void.self) { g in
+                                for (i, a) in apps.enumerated() {
+                                    if i >= 4 { await g.next() }   // 4 بنفس الوقت
+                                    g.addTask(priority: .utility) { _ = await VideoLookup.shared.video(bundleID: a.bundleID) }
+                                }
+                            }
+                        }
                     }
                 }
                 .padding(.bottom, 30)

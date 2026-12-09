@@ -214,15 +214,28 @@ struct LoopingVideo: UIViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         private var watchdog: Timer?
 
+        /// لازم يبقى محجوز طول التشغيل (AVFoundation يمسكه weak)
+        private var loader: MasterLoader?
+
         func start(url: URL, onReady: @escaping () -> Void) {
             // صوت التطبيق الافتراضي يوقف موسيقى المستخدم: نخليه يمتزج (إذا التنزيل بالخلفية غيّره، نتركه)
             let session = AVAudioSession.sharedInstance()
             if session.category == .soloAmbient { try? session.setCategory(.ambient, options: [.mixWithOthers]) }
-            // محفوظ على الجهاز: يشتغل فورًا. مو محفوظ: يشتغل من النت وينحفظ للمرة الجاية
+            let item: AVPlayerItem
             let local = VideoCache.shared.local(for: url)
-            if local == nil { VideoCache.shared.prefetch(url) }
-            let item = AVPlayerItem(url: local ?? url)
-            // بدون سقف: الجودة اختارها VideoLookup (لحد 1080p)
+            if let local {
+                // محفوظ على الجهاز: يشتغل فورًا وبالجودة العالية
+                item = AVPlayerItem(url: local)
+            } else if let master = VideoMasters.master(for: url), let custom = MasterLoader.customURL(master) {
+                // مو محفوظ: جودة تلقائية تبدأ من جودة زينة وما تنزل لصور صغيرة مشوشة
+                let l = MasterLoader(preferred: url)
+                let asset = AVURLAsset(url: custom)
+                asset.resourceLoader.setDelegate(l, queue: MasterLoader.queue)
+                loader = l
+                item = AVPlayerItem(asset: asset)
+            } else {
+                item = AVPlayerItem(url: url)
+            }
             item.preferredPeakBitRate = 0
             item.preferredMaximumResolution = .zero
             let p = AVQueuePlayer()
@@ -232,23 +245,19 @@ struct LoopingVideo: UIViewRepresentable {
             playerLayer.videoGravity = .resizeAspectFill
             playerLayer.player = p
             player = p
-            readyWatch = playerLayer.observe(\.isReadyForDisplay, options: [.new]) { layer, _ in
-                if layer.isReadyForDisplay { DispatchQueue.main.async { onReady() } }
+            readyWatch = playerLayer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] layer, _ in
+                guard layer.isReadyForDisplay else { return }
+                DispatchQueue.main.async {
+                    onReady()
+                    // نحفظ الفيديو للمرة الجاية بس بعد ما يشتغل ويتخزّن شوية، حتى ما يتقاسم النت وياه
+                    guard local == nil, let self, self.watchdog == nil else { return }
+                    self.watchdog = Timer.scheduledTimer(withTimeInterval: 6, repeats: false) { _ in VideoCache.shared.prefetch(url) }
+                }
             }
             // يوقف بالخلفية ويرجع يشتغل من ترجع
             observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak p] _ in p?.pause() })
             observers.append(NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak p] _ in p?.play() })
             p.play()
-            // إذا بعد 8 ثواني الفيديو ما تحرك (النت ما يلحق الجودة العالية): نرجع للجودة التلقائية
-            guard local == nil else { return }
-            let started = Date()
-            watchdog = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
-                guard let self, let p = self.player, p.currentTime().seconds < 1,
-                      Date().timeIntervalSince(started) >= 7.9,
-                      let master = VideoMasters.master(for: url), master != url else { return }
-                self.stop()
-                self.start(url: master, onReady: onReady)
-            }
         }
 
         func stop() {
@@ -259,7 +268,88 @@ struct LoopingVideo: UIViewRepresentable {
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
             playerLayer.player = nil
-            player = nil; looper = nil
+            player = nil; looper = nil; loader = nil
         }
+    }
+}
+
+/// يعدّل قائمة الجودات قبل ما توصل للمشغّل: المشغّل يبدأ دائمًا بأول جودة بالقائمة (أبل تحط الأضعف 530x244)
+/// فنحط الجودة الزينة أول وحدة ونشيل الصغيرة (أقل من 500 بالضلع القصير). الباقي (الأجزاء والصوت) روابط https عادية.
+final class MasterLoader: NSObject, AVAssetResourceLoaderDelegate {
+    static let scheme = "ssmaster"
+    static let queue = DispatchQueue(label: "com.ipastrong.video.master")
+    let preferred: URL
+    init(preferred: URL) { self.preferred = preferred }
+
+    static func customURL(_ master: URL) -> URL? {
+        var c = URLComponents(url: master, resolvingAgainstBaseURL: false)
+        c?.scheme = scheme
+        return c?.url
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        guard let u = request.request.url, u.scheme == Self.scheme,
+              var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return false }
+        c.scheme = "https"
+        guard let real = c.url else { return false }
+        let preferred = preferred
+        URLSession.shared.dataTask(with: real) { data, _, error in
+            guard let data, let text = String(data: data, encoding: .utf8) else {
+                request.finishLoading(with: error ?? URLError(.badServerResponse)); return
+            }
+            let edited = Self.reorder(text, base: real, preferred: preferred)
+            request.dataRequest?.respond(with: Data(edited.utf8))
+            request.finishLoading()
+        }.resume()
+        return true
+    }
+
+    static func reorder(_ playlist: String, base: URL, preferred: URL) -> String {
+        let lines = playlist.components(separatedBy: .newlines)
+        var head: [String] = []
+        var variants: [(inf: String, uri: String, short: Int, bw: Int)] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i].trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                var j = i + 1
+                while j < lines.count, lines[j].trimmingCharacters(in: .whitespaces).isEmpty || lines[j].hasPrefix("#") && !lines[j].hasPrefix("#EXT-X-STREAM-INF") { j += 1 }
+                guard j < lines.count else { break }
+                let raw = lines[j].trimmingCharacters(in: .whitespaces)
+                // نخلي الروابط كاملة (القائمة صارت على رابط مخصص)
+                let uri = URL(string: raw, relativeTo: base)?.absoluteString ?? raw
+                var short = 0
+                if let r = line.range(of: "RESOLUTION=\\d+x\\d+", options: .regularExpression) {
+                    let wh = line[r].dropFirst("RESOLUTION=".count).split(separator: "x").compactMap { Int($0) }
+                    if wh.count == 2 { short = min(wh[0], wh[1]) }
+                }
+                var bw = 0
+                if let r = line.range(of: "(?<![-A-Z])BANDWIDTH=\\d+", options: .regularExpression) {
+                    bw = Int(line[r].split(separator: "=").last ?? "") ?? 0
+                }
+                variants.append((line, uri, short, bw))
+                i = j + 1
+            } else {
+                head.append(Self.absolutize(line, base: base))
+                i += 1
+            }
+        }
+        guard !variants.isEmpty else { return playlist }
+        var kept = variants.filter { $0.short == 0 || $0.short >= 500 }
+        if kept.isEmpty { kept = variants }
+        // البداية: أكبر جودة لحد 4.5 ميگابت (تبدأ بسرعة وواضحة)، وبعدين المشغّل يرفعها بنفسه لـ 1920 إذا النت يلحق
+        let start = kept.enumerated().filter { $0.element.bw > 0 && $0.element.bw <= 4_500_000 }
+            .max { ($0.element.short, -$0.element.bw) < ($1.element.short, -$1.element.bw) }?.offset
+            ?? kept.firstIndex(where: { $0.uri == preferred.absoluteString })
+        if let k = start { kept.insert(kept.remove(at: k), at: 0) }
+        return (head + kept.flatMap { [$0.inf, $0.uri] }).joined(separator: "\n") + "\n"
+    }
+
+    /// URI="..." النسبية بسطور EXT-X-MEDIA و I-FRAME نخليها كاملة
+    private static func absolutize(_ line: String, base: URL) -> String {
+        guard line.hasPrefix("#"), let r = line.range(of: "URI=\"[^\"]+\"", options: .regularExpression) else { return line }
+        let uri = String(line[r].dropFirst(5).dropLast())
+        guard let full = URL(string: uri, relativeTo: base)?.absoluteString, full != uri else { return line }
+        return line.replacingCharacters(in: r, with: "URI=\"\(full)\"")
     }
 }
