@@ -10,7 +10,7 @@ actor VideoLookup {
     private var memory: [String: URL?] = [:]
     private var inflight: [String: Task<URL?, Never>] = [:]
     private let defaults = UserDefaults.standard
-    private let key = "previewVideos.v2" // v1 حفظ «ماكو فيديو» غلط لكل التطبيقات
+    private let key = "previewVideos.v3" // v1 حفظ «ماكو فيديو» غلط، v2 حفظ رابط الجودة التلقائية
 
     func video(bundleID: String) async -> URL? {
         guard !bundleID.isEmpty else { return nil }
@@ -26,8 +26,9 @@ actor VideoLookup {
         }
         if let t = inflight[bundleID] { return await t.value }
         let task = Task<URL?, Never> {
-            guard let page = await StoreLookup.shared.info(bundleID: bundleID)?.pageURL else { return nil }
-            return await Self.find(in: page)
+            guard let page = await StoreLookup.shared.info(bundleID: bundleID)?.pageURL,
+                  let master = await Self.find(in: page) else { return nil }
+            return await Self.bestVariant(of: master) ?? master
         }
         inflight[bundleID] = task
         let url = await task.value
@@ -51,6 +52,36 @@ actor VideoLookup {
               ((resp as? HTTPURLResponse)?.statusCode ?? 200) < 400,
               let html = String(data: data, encoding: .utf8) else { return nil }
         return firstVideo(in: html)
+    }
+
+    /// ملف HLS الرئيسي فيه كل الجودات، والمشغّل يبدأ بالأضعف ويختار على حجم الإطار الصغير → صورة مشوشة.
+    /// نختار نحن أعلى جودة لحد 1080p ونشغّلها مباشرة.
+    static func bestVariant(of master: URL) async -> URL? {
+        guard master.pathExtension.lowercased() == "m3u8",
+              let (data, _) = try? await URLSession.shared.data(from: master),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return pickVariant(text, base: master)
+    }
+
+    static func pickVariant(_ playlist: String, base: URL) -> URL? {
+        let lines = playlist.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        var best: (score: Int, url: URL)?
+        for (i, line) in lines.enumerated() where line.hasPrefix("#EXT-X-STREAM-INF:") {
+            guard let uri = lines.dropFirst(i + 1).first(where: { !$0.isEmpty && !$0.hasPrefix("#") }),
+                  let url = URL(string: uri, relativeTo: base)?.absoluteURL else { continue }
+            var short = 0, bandwidth = 0
+            if let r = line.range(of: "RESOLUTION=\\d+x\\d+", options: .regularExpression) {
+                let wh = line[r].dropFirst("RESOLUTION=".count).split(separator: "x").compactMap { Int($0) }
+                if wh.count == 2 { short = min(wh[0], wh[1]) }   // الضلع القصير: يصلح للعرضي والعمودي
+            }
+            if let r = line.range(of: "(?<![-A-Z])BANDWIDTH=\\d+", options: .regularExpression) {
+                bandwidth = Int(line[r].split(separator: "=").last ?? "") ?? 0
+            }
+            // أعلى جودة لحد 1080p؛ الأكبر (4K) ثقيل فينحسب بس إذا ماكو غيره
+            let score = short <= 1080 ? short * 100_000_000 + bandwidth : bandwidth / 1000
+            if best == nil || score > best!.score { best = (score, url) }
+        }
+        return best?.url
     }
 
     /// أول رابط فيديو بالصفحة. الروابط تجي أحياناً مهرّبة داخل JSON (\/ أو /)
@@ -97,7 +128,9 @@ struct LoopingVideo: UIViewRepresentable {
             let session = AVAudioSession.sharedInstance()
             if session.category == .soloAmbient { try? session.setCategory(.ambient, options: [.mixWithOthers]) }
             let item = AVPlayerItem(url: url)
-            item.preferredPeakBitRate = 4_000_000
+            // بدون سقف: الجودة اختارها VideoLookup (لحد 1080p)
+            item.preferredPeakBitRate = 0
+            item.preferredMaximumResolution = .zero
             let p = AVQueuePlayer()
             p.isMuted = true
             p.preventsDisplaySleepDuringVideoPlayback = false
