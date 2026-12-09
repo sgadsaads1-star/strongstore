@@ -74,31 +74,55 @@ actor StoreLookup {
     }
 }
 
-/// قسم "المعاينة": صور App Store قابلة للسحب، والضغط يفتحها بالشاشة الكاملة
+/// قسم "المعاينة" مثل App Store: الصور كبيرة وبشكلها الحقيقي (الطولية طويلة، والعرضية بعرض الشاشة)،
+/// تنسحب صورة صورة، والضغط يفتحها بالشاشة الكاملة.
 struct PreviewShots: View {
     let shots: [URL]
     @State private var open: URL?
+    /// العرض ÷ الطول. من الرابط إذا معروف (صور أبل: 392x696bb.jpg)، وإلا من أول صورة تنحمّل
+    @State private var measured: CGFloat?
+
+    private var aspect: CGFloat { measured ?? shots.first.flatMap(Self.aspect(of:)) ?? 0.5 }
 
     var body: some View {
         if !shots.isEmpty {
+            let screen = UIScreen.main.bounds.width
+            let landscape = aspect > 1
+            // العرضية: عرض الشاشة ناقص طرف حتى الجاية تبين. الطولية: طويلة مثل App Store
+            let w = landscape ? screen - 56 : min(screen * 0.64, 300)
+            let h = landscape ? w / aspect : min(w / aspect, 600)
+            let width = landscape ? w : h * aspect
             VStack(alignment: .leading, spacing: 12) {
                 Text("المعاينة").font(Theme.display(22)).padding(.horizontal, 20)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 12) {
+                    LazyHStack(spacing: 10) {
                         ForEach(shots, id: \.self) { u in
-                            Button { open = u } label: { shot(u).frame(width: 230, height: 460) }
+                            Button { open = u } label: { tile(u, width: width, height: h) }
                                 .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 20)
+                    .padding(.bottom, 14) // مكان الظل
+                    .modifier(PagingTargets())
                 }
+                .modifier(PagingBehavior())
+            }
+            .task(id: shots.first) {
+                guard Self.aspect(of: shots[0]) == nil, measured == nil,
+                      let img = await ImageCache.shared.image(shots[0], px: 300), img.size.height > 0 else { return }
+                withAnimation(.easeOut(duration: 0.2)) { measured = img.size.width / img.size.height }
             }
             .fullScreenCover(item: $open) { u in
                 ZStack(alignment: .topTrailing) {
                     Color.black.ignoresSafeArea()
                     TabView(selection: Binding(get: { u }, set: { open = $0 })) {
                         ForEach(shots, id: \.self) { s in
-                            shot(s, fit: true).padding(.horizontal, 16).tag(s)
+                            CachedImage(url: ScreenshotURL.large(s, points: 1000), points: 1000, contentMode: .fit) {
+                                ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .padding(.horizontal, 16)
+                            .tag(s)
                         }
                     }
                     .tabViewStyle(.page)
@@ -112,12 +136,24 @@ struct PreviewShots: View {
         }
     }
 
-    private func shot(_ u: URL, fit: Bool = false) -> some View {
-        CachedImage(url: u, points: fit ? 900 : 420, contentMode: .fit) {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.paper2)
+    private func tile(_ u: URL, width: CGFloat, height: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        return CachedImage(url: ScreenshotURL.large(u, points: max(width, height)), points: max(width, height)) {
+            ZStack { Theme.paper2; ProgressView() }
         }
-        .clipShape(RoundedRectangle(cornerRadius: fit ? 24 : 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: fit ? 24 : 22, style: .continuous).stroke(Theme.line, lineWidth: fit ? 0 : 1))
+        .frame(width: width, height: height)
+        .clipShape(shape)
+        .overlay(shape.stroke(Theme.line, lineWidth: 1))
+        .shadow(color: .black.opacity(0.22), radius: 10, y: 6)
+    }
+
+    /// صور أبل يكون بالرابط حجمها: .../392x696bb.jpg → 392/696
+    static func aspect(of u: URL) -> CGFloat? {
+        let name = u.lastPathComponent
+        guard let r = name.range(of: "^\\d+x\\d+", options: .regularExpression) else { return nil }
+        let parts = name[r].split(separator: "x").compactMap { Double($0) }
+        guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return nil }
+        return CGFloat(parts[0] / parts[1])
     }
 }
 

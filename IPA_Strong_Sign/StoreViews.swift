@@ -33,6 +33,14 @@ struct TodayView: View {
         return f.string(from: Date())
     }
 
+    private var year: String { String(Calendar.current.component(.year, from: Date())) }
+
+    /// يدمج قائمتين بدون تكرار (نفس الترتيب)
+    private func unique(_ apps: [CatalogApp]) -> [CatalogApp] {
+        var seen = Set<String>()
+        return apps.filter { seen.insert($0.id).inserted }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
@@ -44,26 +52,34 @@ struct TodayView: View {
                     CatalogGate {
                         let sh = model.shelves
                         LazyVStack(spacing: 30) {
-                            UpdatesShelf()
-                            if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
-                            ListCard(title: "أحدث التحديثات", subtitle: "أُضيفت مؤخرًا", apps: sh.recentAll, all: sh.recentApps + sh.recentGames)
-                            if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games).id("story2") }
-                            if sh.todayGames.count > 1 {
-                                VStack(spacing: 12) {
-                                    SectionTitle(title: "ألعاب نستمتع بها", subtitle: "مختارات تستاهل التجربة")
-                                    MiniFeatureCard(app: sh.todayGames[1])
-                                }
-                                .id("mini")
-                            }
-                            ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst(2).prefix(4)))
-                            if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
-                            if sh.todayApps.count > 2 {
-                                VStack(spacing: 12) {
-                                    SectionTitle(title: "تطبيقات نحبها", subtitle: "نسخ بلس من فريق StrongStore")
-                                    MiniFeatureCard(app: sh.todayApps[2])
+                            Group {
+                                UpdatesShelf()
+                                if let first = sh.todayApps.first { StoryCard(app: first, kicker: "تطبيق اليوم", headline: "نسختك المفضّلة، بمميزات أكثر.") }
+                                CollectionCard(title: "أفضل ألعاب StrongStore لعام \(year)", apps: unique(sh.featuredGames + sh.recentGames))
+                                ListCard(title: "أحدث التحديثات", subtitle: "أُضيفت مؤخرًا", apps: sh.recentAll, all: sh.recentApps + sh.recentGames)
+                                if let g = sh.todayGames.first { StoryCard(app: g, kicker: "لعبة اليوم", headline: "العب بمميزات لا تجدها في النسخة الأصلية.", tint: Theme.games).id("story2") }
+                                EventsShelf(apps: Array(unique(sh.recentGames + sh.featuredGames).prefix(6)))
+                                if sh.todayGames.count > 1 {
+                                    VStack(spacing: 12) {
+                                        SectionTitle(title: "ألعاب نستمتع بها", subtitle: "مختارات تستاهل التجربة")
+                                        MiniFeatureCard(app: sh.todayGames[1])
+                                    }
+                                    .id("mini")
                                 }
                             }
-                            if sh.todayGames.count > 6 { StoryCard(app: sh.todayGames[6], kicker: "لا تفوّتها", headline: "مغامرة جديدة تنتظرك.", tint: Theme.purple) }
+                            Group {
+                                ListCard(title: "الألعاب الأكثر طلبًا", subtitle: "اختيار المتجر", apps: Array(sh.todayGames.dropFirst(2).prefix(4)))
+                                CollectionCard(title: "أفضل تطبيقات StrongStore لعام \(year)", apps: unique(sh.featuredApps + sh.recentApps))
+                                IconStripCard(kicker: "من المحررين", title: "تواصل بمميزات أكثر", apps: model.apps(in: .social), tint: Theme.blue)
+                                if sh.todayApps.count > 1 { StoryCard(app: sh.todayApps[1], kicker: "اختيارنا", headline: "تواصل بخصوصية وتحكم أكثر.", tint: Theme.social) }
+                                if sh.todayApps.count > 2 {
+                                    VStack(spacing: 12) {
+                                        SectionTitle(title: "تطبيقات نحبها", subtitle: "نسخ بلس من فريق StrongStore")
+                                        MiniFeatureCard(app: sh.todayApps[2])
+                                    }
+                                }
+                                if sh.todayGames.count > 6 { StoryCard(app: sh.todayGames[6], kicker: "لا تفوّتها", headline: "مغامرة جديدة تنتظرك.", tint: Theme.purple) }
+                            }
                             EndlessFeed()
                         }
                     }
