@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import CryptoKit
 
 // فيديو المعاينة الأصلي من App Store (مثل اللي يشتغل بأعلى صفحة التطبيق هناك).
 // iTunes Lookup ما يعطي روابط الفيديو، فنقرأها من صفحة التطبيق بموقع App Store (رابط HLS .m3u8).
@@ -115,6 +116,80 @@ actor VideoLookup {
     }
 }
 
+/// ملفات الفيديو محفوظة على الجهاز: أول مرة يشتغل من النت وينحفظ بالخلفية،
+/// وبعدها يشتغل من الجهاز فورًا (بدون انتظار، وما ينعاد تحميله كل ما ترجع للصفحة).
+/// جودة أبل الواحدة ملف MP4 واحد (الـ m3u8 بس يقسمه بـ BYTERANGE)، فنحفظ الملف نفسه.
+final class VideoCache {
+    static let shared = VideoCache()
+    private let dir: URL
+    private let lock = NSLock()
+    private var inflight = Set<URL>()
+    private let limit: Int64 = 400 << 20   // 400MB، الأقدم استعمالًا ينمسح أولاً
+
+    private init() {
+        dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("PreviewVideos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    private func file(for url: URL) -> URL {
+        let h = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent(h + ".mp4")
+    }
+
+    /// الملف المحفوظ إذا موجود (ونحدّث تاريخه حتى ما ينمسح وهو مستعمل)
+    func local(for url: URL) -> URL? {
+        let f = file(for: url)
+        guard FileManager.default.fileExists(atPath: f.path) else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)
+        return f
+    }
+
+    /// ينزّل الفيديو بالخلفية إذا مو محفوظ (مرة وحدة لكل رابط)
+    func prefetch(_ url: URL) {
+        guard url.pathExtension.lowercased() == "m3u8", local(for: url) == nil else { return }
+        lock.lock()
+        guard inflight.insert(url).inserted else { lock.unlock(); return }
+        lock.unlock()
+        Task.detached(priority: .utility) { [self] in
+            defer { lock.lock(); inflight.remove(url); lock.unlock() }
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let text = String(data: data, encoding: .utf8),
+                  let mp4 = Self.singleFile(in: text, base: url),
+                  let (tmp, resp) = try? await URLSession.shared.download(from: mp4),
+                  ((resp as? HTTPURLResponse)?.statusCode ?? 200) < 400 else { return }
+            let dest = file(for: url)
+            try? FileManager.default.removeItem(at: dest)
+            guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else { return }
+            trim()
+        }
+    }
+
+    /// إذا كل أجزاء الجودة من ملف MP4 واحد (EXT-X-MAP + BYTERANGE) نرجّع رابطه
+    static func singleFile(in playlist: String, base: URL) -> URL? {
+        let lines = playlist.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let map = lines.first(where: { $0.hasPrefix("#EXT-X-MAP:") }),
+              let r = map.range(of: "URI=\"[^\"]+\"", options: .regularExpression) else { return nil }
+        let uri = String(map[r].dropFirst(5).dropLast())
+        let segments = Set(lines.filter { !$0.isEmpty && !$0.hasPrefix("#") })
+        guard segments.isEmpty || segments == [uri] else { return nil }
+        return URL(string: uri, relativeTo: base)?.absoluteURL
+    }
+
+    private func trim() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else { return }
+        var items = files.compactMap { f -> (URL, Int64, Date)? in
+            guard let v = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
+            return (f, Int64(v.fileSize ?? 0), v.contentModificationDate ?? .distantPast)
+        }.sorted { $0.2 < $1.2 }
+        var total = items.reduce(0) { $0 + $1.1 }
+        while total > limit, !items.isEmpty {
+            let old = items.removeFirst()
+            try? fm.removeItem(at: old.0); total -= old.1
+        }
+    }
+}
+
 /// فيديو صامت يعيد نفسه ويملي مكانه. يبين بس لما يجهز أول إطار (onReady)، حتى ما يطلع مربع أسود.
 struct LoopingVideo: UIViewRepresentable {
     let url: URL
@@ -143,7 +218,10 @@ struct LoopingVideo: UIViewRepresentable {
             // صوت التطبيق الافتراضي يوقف موسيقى المستخدم: نخليه يمتزج (إذا التنزيل بالخلفية غيّره، نتركه)
             let session = AVAudioSession.sharedInstance()
             if session.category == .soloAmbient { try? session.setCategory(.ambient, options: [.mixWithOthers]) }
-            let item = AVPlayerItem(url: url)
+            // محفوظ على الجهاز: يشتغل فورًا. مو محفوظ: يشتغل من النت وينحفظ للمرة الجاية
+            let local = VideoCache.shared.local(for: url)
+            if local == nil { VideoCache.shared.prefetch(url) }
+            let item = AVPlayerItem(url: local ?? url)
             // بدون سقف: الجودة اختارها VideoLookup (لحد 1080p)
             item.preferredPeakBitRate = 0
             item.preferredMaximumResolution = .zero
@@ -162,6 +240,7 @@ struct LoopingVideo: UIViewRepresentable {
             observers.append(NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak p] _ in p?.play() })
             p.play()
             // إذا بعد 8 ثواني الفيديو ما تحرك (النت ما يلحق الجودة العالية): نرجع للجودة التلقائية
+            guard local == nil else { return }
             let started = Date()
             watchdog = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
                 guard let self, let p = self.player, p.currentTime().seconds < 1,

@@ -47,7 +47,7 @@ struct MotionMedia: View {
                     }
                 }
                 if let videoURL {
-                    LoopingVideo(url: videoURL) { withAnimation(.easeInOut(duration: 0.8)) { videoReady = true } }
+                    LoopingVideo(url: videoURL) { withAnimation(.easeInOut(duration: 0.35)) { videoReady = true } }
                         .frame(width: geo.size.width, height: geo.size.height)
                         .opacity(videoReady ? 1 : 0)
                 }
