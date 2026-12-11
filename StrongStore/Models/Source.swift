@@ -41,7 +41,8 @@ struct AppEntry: Decodable, Identifiable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
         bundleIdentifier = (try? c.decode(String.self, forKey: .bundleIdentifier)) ?? ""
-        developerName = try? c.decode(String.self, forKey: .developerName)
+        let rawDev = try? c.decode(String.self, forKey: .developerName)
+        developerName = rawDev.map(CreditFilter.cleanDeveloper)
         subtitle = try? c.decode(String.self, forKey: .subtitle)
         localizedDescription = (try? c.decode(String.self, forKey: .localizedDescription)).map(CreditFilter.clean)
         iconURL = try? c.decode(String.self, forKey: .iconURL)
@@ -59,16 +60,22 @@ struct AppEntry: Decodable, Identifiable, Hashable {
         versions = try? c.decode([AppVersion].self, forKey: .versions)
     }
 
+
     /// Newest version first; falls back to the top-level fields.
     var latest: AppVersion? {
         if let p = pinned { return p }
         if let v = versions?.first { return v }
-        guard let url = downloadURL else { return nil }
-        return AppVersion(version: version ?? "", downloadURL: url, size: size, sha256: nil, date: versionDate, minOSVersion: minOSVersion)
+        if let url = downloadURL, !url.isEmpty {
+            return AppVersion(version: version ?? "", downloadURL: url, size: size, sha256: nil, date: versionDate, minOSVersion: minOSVersion)
+        }
+        return nil
     }
 
     var isGame: Bool {
-        mainCategory == "Games" || category?.lowercased() == "games" || subCategory != nil
+        let mc = (mainCategory ?? "").lowercased()
+        let cat = (category ?? "").lowercased()
+        return mc == "games" || cat == "games" || subCategory != nil
+            || mc.contains("ألعاب") || mc.contains("العاب") || cat.contains("ألعاب") || cat.contains("العاب")
     }
 
     /// One-line text under the name, like the old store.
@@ -80,10 +87,27 @@ struct AppEntry: Decodable, Identifiable, Hashable {
 
     var shelf: Shelf { Shelf.of(self) }
     var screenshots: [URL] { (screenshotURLs ?? []).compactMap(URL.init(string:)) }
-    var dateValue: Date { Self.iso.date(from: latest?.date ?? versionDate ?? "") ?? Self.iso2.date(from: latest?.date ?? versionDate ?? "") ?? .distantPast }
+
+    var dateValue: Date {
+        let raw = (latest?.date ?? versionDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return .distantPast }
+        if let d = Self.iso.date(from: raw) { return d }
+        if let d = Self.isoBasic.date(from: raw) { return d }
+        if let d = Self.sqlDateTime.date(from: raw) { return d }
+        if let d = Self.iso2.date(from: raw) { return d }
+        return .distantPast
+    }
 
     private static let iso: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
+    private static let isoBasic: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
     private static let iso2: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withFullDate]; return f }()
+    private static let sqlDateTime: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
 }
 
 struct AppVersion: Decodable, Hashable {
@@ -144,11 +168,16 @@ enum Shelf: String, CaseIterable, Identifiable {
     static func of(_ a: AppEntry) -> Shelf {
         if a.isGame { return .games }
         let c = (a.mainCategory ?? a.category ?? "").lowercased()
+        if c.contains("التواصل") || c.contains("تواصل") || c.contains("اجتماع") { return .social }
+        if c.contains("ترفيه") || c.contains("موسيقى") || c.contains("فيديو") { return .entertainment }
+        if c.contains("تصميم") || c.contains("تصوير") || c.contains("صور") { return .design }
+        if c.contains("أدوات") || c.contains("ادوات") || c.contains("إنتاجية") { return .tools }
+        if c.contains("تعليم") { return .education }
         switch c {
-        case "social", "social media", "messaging": return .social
-        case "entertainment", "music & audio": return .entertainment
-        case "photo editing", "video editing", "photo & video", "photo-video": return .design
-        case "utilities", "productivity", "security & privacy", "browsers", "customization", "downloads", "business": return .tools
+        case "social", "social media", "messaging", "social networking": return .social
+        case "entertainment", "music & audio", "music": return .entertainment
+        case "photo editing", "video editing", "photo & video", "photo-video", "design", "graphics & design": return .design
+        case "utilities", "productivity", "security & privacy", "browsers", "customization", "downloads", "business", "developer tools": return .tools
         case "education": return .education
         default: return c.contains("music") || c.contains("entertainment") ? .entertainment : .other
         }
@@ -195,7 +224,10 @@ enum CreditFilter {
     private static let patterns: [NSRegularExpression] = [
         #"^.*(?:كيرا\s*بلس|@?ikira\s*plus).*$"#,
         #"^\s*تم\s+الرفع(?:\s+والنشر)?\s+بواسطة.*$"#,
+        #"^.*(?:cypwn|apptesters|flekstore|iosgods|سون\s*ستور|ipasoon).*$"#,
     ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
+    private static let devHideWords = ["cypwn", "apptesters", "flekstore", "iosgods", "soun", "سون ستور", "ikira", "كيرا"]
 
     static func clean(_ text: String) -> String {
         let kept = text.components(separatedBy: "\n").filter { line in
@@ -203,5 +235,13 @@ enum CreditFilter {
             return !patterns.contains { $0.firstMatch(in: line, range: r) != nil }
         }
         return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func cleanDeveloper(_ dev: String) -> String {
+        let low = dev.lowercased()
+        if devHideWords.contains(where: { low.contains($0) }) {
+            return "StrongStore"
+        }
+        return dev
     }
 }
