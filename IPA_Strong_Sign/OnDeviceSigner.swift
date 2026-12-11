@@ -169,6 +169,12 @@ enum OnDeviceSigner {
         let errors = lines.filter { l in
             (l.hasPrefix(">>>") || l.contains(":error:")) && bad.contains(where: { l.contains($0) })
                 && !l.contains("Signed Failed") && !l.contains("Skipping non-Mach-O")
+                // تحذيرات عادية: zsign يوسّع مكان التوقيع بنفسه وينجح (تطبيقات مثل تيك توك++ مليانة بيها)
+                && !l.contains("CodeSignature segment") && !l.contains("No enough CodeSignature space")
+        }
+        // توسيع مكان التوقيع فشل فعلاً: سطر "Realloc" وبعده "Failed!"
+        let reallocFailed = lines.indices.contains { i in
+            lines[i].contains("Realloc CodeSignature") && i + 1 < lines.count && lines[i + 1].hasPrefix(">>> Failed")
         }
         let text = errors.joined(separator: "\n")
         func has(_ s: String) -> Bool { text.contains(s) }
@@ -179,7 +185,7 @@ enum OnDeviceSigner {
         if has("EXPIRED") { return "فشل التوقيع: الشهادة منتهية. ضيف شهادة جديدة." }
         if has("entitlements") { return "فشل التوقيع: ملف الصلاحيات (entitlements) ما ينقرا." }
         // من هنا: المشكلة بالتطبيق نفسه مو بالشهادة
-        if has("CodeSignature segment") || has("No enough CodeSignature space") || has("Realloc") {
+        if reallocFailed {
             return "فشل التوقيع: ملف داخل التطبيق معدّل بطريقة ما تقبل التوقيع (مو مشكلة شهادة). جرّب نسخة ثانية من هذا التطبيق."
         }
         if has("free space of LoadCommands") || has("Insufficient space") {
