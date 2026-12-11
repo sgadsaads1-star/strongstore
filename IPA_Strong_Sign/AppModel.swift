@@ -94,12 +94,14 @@ final class AppModel: ObservableObject {
         loading = true; loadError = nil
         defer { loading = false }
         let urls = allSources
+        // السورسات العامة المدمجة (بعد الرسمي) اختيارية: مهلة أقصر وفشلها ما ينعرض
+        let extraRange = 1...(Secrets.builtInSources.count)
         // كل السورسات بالتوازي
         let results: [(Int, Data)] = await withTaskGroup(of: (Int, Data)?.self) { group in
             for (i, s) in urls.enumerated() {
                 group.addTask {
                     guard let url = URL(string: s) else { return nil }
-                    var req = URLRequest(url: url); req.cachePolicy = .useProtocolCachePolicy; req.timeoutInterval = 45  // يستفيد من ETag/الكاش بدل تنزيل 7MB كل مرة
+                    var req = URLRequest(url: url); req.cachePolicy = .useProtocolCachePolicy; req.timeoutInterval = extraRange.contains(i) ? 20 : 45  // يستفيد من ETag/الكاش بدل تنزيل 7MB كل مرة
                     guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { return nil }
                     return (i, data)
                 }
@@ -110,8 +112,11 @@ final class AppModel: ObservableObject {
         }
         let built = await Task.detached(priority: .userInitiated) { AppModel.buildCatalog(results) }.value
         // نحفظ نسخة بس إذا وصلت كل السورسات (حتى ما نضيّع سورس فشل مؤقتاً)
-        if results.count == urls.count { Self.saveSourceCache(results.map(\.1)) }
-        let failed = urls.count - built.3
+        // (السورسات العامة المدمجة ما تمنع الحفظ إذا فشلت)
+        let got = Set(results.map(\.0))
+        let required = urls.indices.filter { !extraRange.contains($0) }
+        if required.allSatisfy(got.contains) { Self.saveSourceCache(results.map(\.1)) }
+        let failed = required.filter { !got.contains($0) }.count
         if built.0.isEmpty { loadError = "تعذّر تحميل المصدر. تحقّق من الاتصال وأعد المحاولة." }
         else {
             catalog = built.0; news = built.1; shelves = built.2; lastUpdated = Date()

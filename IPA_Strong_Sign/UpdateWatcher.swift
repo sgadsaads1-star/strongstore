@@ -165,11 +165,22 @@ enum UpdateWatcher {
     static func fetchEntries() async -> [Entry] {
         let user = UserDefaults.standard.stringArray(forKey: "userSources") ?? []
         let urls = ([Secrets.officialSource] + Secrets.builtInSources + user).compactMap(URL.init(string:))
+        // بالتوازي حتى تخلص ضمن وقت مهمة الخلفية
+        let fetched: [(Int, Data)] = await withTaskGroup(of: (Int, Data)?.self) { group in
+            for (i, u) in urls.enumerated() {
+                group.addTask {
+                    var req = URLRequest(url: u); req.timeoutInterval = 20; req.cachePolicy = .reloadIgnoringLocalCacheData
+                    guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+                    return (i, data)
+                }
+            }
+            var r: [(Int, Data)] = []
+            for await x in group { if let x { r.append(x) } }
+            return r.sorted { $0.0 < $1.0 }
+        }
         var out: [Entry] = []
-        for u in urls {
-            var req = URLRequest(url: u); req.timeoutInterval = 25; req.cachePolicy = .reloadIgnoringLocalCacheData
-            guard let (data, _) = try? await URLSession.shared.data(for: req),
-                  let obj = try? JSONSerialization.jsonObject(with: data) else { continue }
+        for (_, data) in fetched {
+            guard let obj = try? JSONSerialization.jsonObject(with: data) else { continue }
             let apps = (obj as? [[String: Any]]) ?? ((obj as? [String: Any])?["apps"] as? [[String: Any]]) ?? []
             for a in apps {
                 let v = (a["versions"] as? [[String: Any]])?.first ?? [:]
