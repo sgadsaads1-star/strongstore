@@ -151,18 +151,58 @@ enum OnDeviceSigner {
 
     // MARK: سبب الفشل من سجل zsign
 
-    /// يحوّل رسالة zsign لسبب واضح بالعربي
+    /// سجل آخر توقيع فشل (كامل)، حتى ينرسل للدعم إذا السبب مو واضح
+    static var lastFailureLog: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("last-sign-failure.txt")
+    }
+
+    /// يحوّل رسالة zsign لسبب واضح بالعربي.
+    /// zsign يلوّن الأخطاء (\e[31m ... \e[0m)، فلازم نشيل رموز الألوان قبل ما نقرا السطر — بدونها كانت كل الأسباب
+    /// تطلع "تحقّق من الشهادة" حتى لو المشكلة بالتطبيق نفسه.
     static func explain(_ log: String) -> String {
-        let lines = log.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
-        let errors = lines.filter { $0.hasPrefix(">>>") && ($0.contains("Can't") || $0.contains("Failed") || $0.contains("failed") || $0.contains("Invalid") || $0.contains("error") || $0.contains("Error")) }
-        let text = errors.joined(separator: " ")
-        if text.contains("Can't load p12") { return "فشل التوقيع: كلمة سر الشهادة غلط أو ملف p12 تالف. احذف الشهادة وضيفها من جديد." }
-        if text.contains("paired certificate") { return "فشل التوقيع: ملف p12 والبروفايل مو من نفس الشهادة. احذف الشهادة وضيف الملفين الصحيحين." }
-        if text.contains("provision file") || text.contains("TeamId") { return "فشل التوقيع: ملف البروفايل (mobileprovision) تالف أو ناقص." }
-        if text.contains("subject common name") { return "فشل التوقيع: الشهادة ناقصة (بدون اسم). جرّب شهادة ثانية." }
+        try? log.write(to: lastFailureLog, atomically: true, encoding: .utf8)
+        let plain = log.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+        let lines = plain.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let bad = ["Can't", "Cannot", "Failed", "failed", "Invalid", "No enough", "Insufficient", "EXPIRED", "error", "Error"]
+        let errors = lines.filter { l in
+            (l.hasPrefix(">>>") || l.contains(":error:")) && bad.contains(where: { l.contains($0) })
+                && !l.contains("Signed Failed") && !l.contains("Skipping non-Mach-O")
+        }
+        let text = errors.joined(separator: "\n")
+        func has(_ s: String) -> Bool { text.contains(s) }
+        if has("Can't load p12") { return "فشل التوقيع: كلمة سر الشهادة غلط أو ملف p12 تالف. احذف الشهادة وضيفها من جديد." }
+        if has("paired certificate subject") { return "فشل التوقيع: الشهادة ناقصة (بدون اسم). جرّب شهادة ثانية." }
+        if has("paired certificate") { return "فشل التوقيع: ملف p12 والبروفايل مو من نفس الشهادة. احذف الشهادة وضيف الملفين الصحيحين." }
+        if has("provision file") || has("TeamId") || has("init provision") { return "فشل التوقيع: ملف البروفايل (mobileprovision) تالف أو ناقص." }
+        if has("EXPIRED") { return "فشل التوقيع: الشهادة منتهية. ضيف شهادة جديدة." }
+        if has("entitlements") { return "فشل التوقيع: ملف الصلاحيات (entitlements) ما ينقرا." }
+        // من هنا: المشكلة بالتطبيق نفسه مو بالشهادة
+        if has("CodeSignature segment") || has("No enough CodeSignature space") || has("Realloc") {
+            return "فشل التوقيع: ملف داخل التطبيق معدّل بطريقة ما تقبل التوقيع (مو مشكلة شهادة). جرّب نسخة ثانية من هذا التطبيق."
+        }
+        if has("free space of LoadCommands") || has("Insufficient space") {
+            return "فشل التوقيع: التطبيق محقون بيه إضافات وايد وما بقى مكان لإضافة ثانية. شيل الإضافات (dylib) من خيارات التوقيع وجرّب."
+        }
+        if has("Invalid mach-o") || has("Invalid arch") || has("parse BundleExecute") {
+            return "فشل التوقيع: الملف التنفيذي للتطبيق تالف أو مشفّر (مو مشكلة شهادة). جرّب نسخة ثانية من هذا التطبيق."
+        }
+        if has("Info.plist") { return "فشل التوقيع: ملف Info.plist بجزء من التطبيق ناقص (مو مشكلة شهادة). جرّب نسخة ثانية من هذا التطبيق." }
+        if has("Writing CodeResources") || has("Can't write") || has("munmap") || has("CodeResources") {
+            if freeBytes() < 500 * 1_048_576 { return "فشل التوقيع: مساحة الآيفون خلصت (باقي \(gb(freeBytes())) جيگا). فضّي مساحة وجرّب — الملف مو تالف." }
+            return "فشل التوقيع: ما گدر يكتب ملفات التطبيق. سكّر المتجر وافتحه وجرّب مرة ثانية."
+        }
+        if has("Build CodeSignature") || text.contains(":error:") {
+            return "فشل التوقيع: ما گدر ينشئ التوقيع بهالشهادة. جرّب شهادة ثانية، وإذا نفس الشي جرّب نسخة ثانية من التطبيق."
+        }
         if let last = errors.last {
-            let clean = last.replacingOccurrences(of: ">>>", with: "").replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
-            return "فشل التوقيع: \(clean.trimmingCharacters(in: .whitespaces))"
+            return "فشل التوقيع: " + last.replacingOccurrences(of: ">>>", with: "").trimmingCharacters(in: .whitespaces)
+        }
+        // ماكو سبب مكتوب: آخر ملف كان يتوقّع ساعتها يدل وين وقف
+        if let lastFile = lines.last(where: { $0.hasPrefix(">>> SignFile:") || $0.hasPrefix(">>> SignFolder:") }) {
+            let where_ = lastFile.components(separatedBy: CharacterSet(charactersIn: ":\t")).last { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+            return "فشل التوقيع عند: \(where_.trimmingCharacters(in: .whitespaces)). غالباً المشكلة بهالنسخة من التطبيق، جرّب نسخة ثانية."
         }
         return "فشل التوقيع. تحقّق من الشهادة وكلمة المرور."
     }
