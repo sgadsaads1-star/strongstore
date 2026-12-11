@@ -22,7 +22,9 @@ enum BackgroundTime {
 /// يشتغل عند فتح التطبيق، وبالخلفية عبر Background App Refresh (النظام يحدد التوقيت).
 enum UpdateWatcher {
     static let taskID = "com.ipastrong.sign.refresh"
-    private static let snapshotKey = "catalogSnapshot"      // bundle|اسم → إصدار
+    // v2: المفتاح اسم التطبيق (مثل تجميع النسخ بالمتجر) مو معرّف الحزمة بس — نسخ كثيرة تشترك بنفس المعرّف
+    // (ريوك غرام وBeegram وInstagram++ كلها com.burbn.instagram)، فتحديث وحدة منها كان يضيع تحت الثانية.
+    private static let snapshotKey = "catalogSnapshot2"     // مفتاح التطبيق → إصدار
     private static let myAppsKey = "myBundleIDs"            // تطبيقات نزّلها أو وقّعها المستخدم
 
     static var notifyNew: Bool {
@@ -44,59 +46,74 @@ enum UpdateWatcher {
 
     struct Entry { let bundleID: String; let name: String; let version: String }
 
+    /// مفتاح "نفس التطبيق": نفس اللي يجمع بيه المتجر النسخ (الاسم بدون رقم الإصدار والوصف اللي بين أقواس)
+    static func appKey(_ e: Entry) -> String {
+        let base = VersionGrouping.baseName(e.name)
+        return base.isEmpty ? "id|" + e.bundleID.lowercased() : base
+    }
+
     /// يقارن القائمة الجديدة بالسابقة ويرسل الإشعارات. أول مرة يحفظ بس.
     @discardableResult
     static func compare(_ entries: [Entry]) -> (added: Int, updated: Int, first: Bool) {
         let d = UserDefaults.standard
         var current: [String: String] = [:]
-        var names: [String: String] = [:]
-        for e in entries where !e.bundleID.isEmpty {
-            let k = e.bundleID
-            // نخلي أعلى إصدار لكل معرّف
+        var info: [String: Entry] = [:]
+        for e in entries where !e.bundleID.isEmpty && !e.version.isEmpty {
+            let k = appKey(e)
+            // نخلي أعلى إصدار لكل تطبيق
             if let old = current[k], old.compare(e.version, options: .numeric) != .orderedAscending { continue }
-            current[k] = e.version; names[k] = e.name
+            current[k] = e.version; info[k] = e
         }
-        defer { d.set(current, forKey: snapshotKey) }
-        guard let previous = d.dictionary(forKey: snapshotKey) as? [String: String], !previous.isEmpty else { return (0, 0, true) }
+        let previous = d.dictionary(forKey: snapshotKey) as? [String: String] ?? [:]
+        // نحفظ القديم ويّا الجديد: إذا سورس فشل مؤقتاً تطبيقاته ما تنحسب "جديدة" لما يرجع
+        d.set(previous.merging(current) { _, new in new }, forKey: snapshotKey)
+        guard !previous.isEmpty else { return (0, 0, true) }
 
         let mine = Set(d.stringArray(forKey: myAppsKey) ?? [])
         var added: [String] = []
-        var updated: [(String, String)] = []
+        var updated: [String] = []
         for (k, v) in current {
             guard let old = previous[k] else { added.append(k); continue }
-            if old != v, old.compare(v, options: .numeric) == .orderedAscending { updated.append((k, v)) }
+            if old != v, old.compare(v, options: .numeric) == .orderedAscending { updated.append(k) }
         }
+        // ترتيب ثابت (الأحدث إصداراً ما يهم هنا، بس حتى ما تتغيّر الأسماء بكل مرة)
+        added.sort(); updated.sort()
+        let names = info.mapValues(\.name)
+        let bundles = info.mapValues(\.bundleID)
 
         // قسم الإشعارات داخل التطبيق: كل جديد وتحديث (حتى لو إشعارات النظام مطفية)
         let now = Date()
         Inbox.record(
-            added.prefix(60).map { InboxItem(id: "new|\($0)|\(current[$0] ?? "")", kind: .new, bundleID: $0,
+            added.prefix(60).map { InboxItem(id: "new|\($0)|\(current[$0] ?? "")", kind: .new, bundleID: bundles[$0] ?? "",
                                              name: names[$0] ?? $0, version: current[$0] ?? "", date: now) } +
-            updated.prefix(60).map { InboxItem(id: "upd|\($0.0)|\($0.1)", kind: .update, bundleID: $0.0,
-                                               name: names[$0.0] ?? $0.0, version: $0.1, date: now) }
+            updated.prefix(60).map { InboxItem(id: "upd|\($0)|\(current[$0] ?? "")", kind: .update, bundleID: bundles[$0] ?? "",
+                                               name: names[$0] ?? $0, version: current[$0] ?? "", date: now) }
         )
 
         if notifyNew, !added.isEmpty {
             let list = added.prefix(3).compactMap { names[$0] }
             if added.count == 1, let n = list.first {
                 post(id: "new-\(added[0])", title: "تطبيق جديد في StrongStore", body: "أُضيف \(n). اضغط لفتحه.",
-                     info: ["bundleID": added[0], "name": n])
+                     info: ["bundleID": bundles[added[0]] ?? "", "name": n])
             } else {
                 post(id: "new-batch-\(added.count)", title: "أُضيف \(added.count) تطبيقًا جديدًا",
                      body: list.joined(separator: "، ") + (added.count > 3 ? " وغيرها." : "."), info: ["openInbox": true])
             }
         }
         if notifyUpdates, !updated.isEmpty {
-            let mineUpdated = updated.filter { mine.contains($0.0) }
-            for (k, v) in mineUpdated.prefix(3) {
-                post(id: "upd-\(k)-\(v)", title: "تحديث جديد: \(names[k] ?? k)", body: "الإصدار \(v) متاح الآن في StrongStore.",
-                     info: ["bundleID": k, "name": names[k] ?? k])
+            let mineUpdated = updated.filter { mine.contains(bundles[$0] ?? "") }
+            // تحديث واحد: إشعار باسمه ورقم إصداره حتى لو مو من تطبيقاتك
+            let single = updated.count == 1 ? updated : Array(mineUpdated.prefix(3))
+            for k in single {
+                let n = names[k] ?? k, v = current[k] ?? ""
+                post(id: "upd-\(k)-\(v)", title: "تحديث جديد: \(n)", body: "الإصدار \(v) انضاف الآن في StrongStore. اضغط لفتحه.",
+                     info: ["bundleID": bundles[k] ?? "", "name": n])
             }
-            let others = updated.count - min(3, mineUpdated.count)
-            if others > 0 {
-                let sample = updated.filter { !mine.contains($0.0) }.prefix(3).compactMap { names[$0.0] }
-                post(id: "upd-batch-\(updated.count)", title: "تحديثات جديدة لـ \(others) تطبيقًا",
-                     body: sample.isEmpty ? "افتح المتجر لعرض التحديثات." : sample.joined(separator: "، ") + (others > 3 ? " وغيرها." : "."),
+            let rest = updated.filter { !single.contains($0) }
+            if !rest.isEmpty {
+                let sample = rest.prefix(3).map { (names[$0] ?? $0) + " " + (current[$0] ?? "") }
+                post(id: "upd-batch-\(rest.joined().hashValue)", title: "تحديثات جديدة لـ \(rest.count) \(rest.count == 1 ? "تطبيق" : "تطبيقات")",
+                     body: sample.joined(separator: "، ") + (rest.count > 3 ? " وغيرها." : "."),
                      info: ["openInbox": true])
             }
         }
